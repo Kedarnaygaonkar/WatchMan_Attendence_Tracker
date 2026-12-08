@@ -559,21 +559,21 @@ export default function SupervisorsPage() {
       {/* QR Code Modal */}
       {qrModalInfo && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white text-slate-900 rounded-2xl max-w-sm w-full p-6 text-center shadow-2xl">
+          <div className="bg-white text-[#0f172a] rounded-2xl max-w-sm w-full p-6 text-center shadow-2xl">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="font-bold text-base text-slate-900">Supervisor Check-In QR</h3>
-              <button onClick={() => setQrModalInfo(null)} className="text-slate-500 hover:text-slate-800">
+              <h3 className="font-bold text-base text-[#0f172a]">Supervisor Check-In QR</h3>
+              <button onClick={() => setQrModalInfo(null)} className="text-[#475569] hover:text-[#0f172a]">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs font-semibold text-indigo-600 mb-3">{qrModalInfo.agencyName}</p>
-            <img src={qrModalInfo.qrDataUrl} alt="Supervisor Check-In QR" className="w-56 h-56 mx-auto border rounded-xl p-2" />
-            <p className="text-[11px] font-mono text-slate-600 mt-3 break-all bg-slate-100 p-2 rounded-lg">
+            <p className="text-xs font-bold text-[#1a3db5] mb-3">{qrModalInfo.agencyName}</p>
+            <img src={qrModalInfo.qrDataUrl} alt="Supervisor Check-In QR" className="w-56 h-56 mx-auto border border-[#cbd5e1] rounded-xl p-2" />
+            <p className="text-[11px] font-mono text-[#334155] mt-3 break-all bg-[#f1f5f9] p-2 rounded-lg border border-[#e2e8f0]">
               {qrModalInfo.url}
             </p>
             <button
               onClick={() => handleCopyUrl(qrModalInfo.url, 'modal')}
-              className="mt-4 w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-sm flex items-center justify-center gap-2"
+              className="mt-4 w-full py-2.5 bg-[#1a3db5] hover:bg-[#1530a0] text-white font-bold rounded-xl text-sm flex items-center justify-center gap-2"
             >
               <Copy className="w-4 h-4" /> Copy Check-In URL
             </button>

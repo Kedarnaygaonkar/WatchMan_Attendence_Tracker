@@ -5,7 +5,7 @@ import axios from 'axios';
 import toast from 'react-hot-toast';
 import {
   Camera, MapPin, CheckCircle, AlertCircle, Building2,
-  ScanFace, ShieldCheck, ChevronRight, User, Search, Clock, PlusCircle
+  ScanFace, ShieldCheck, ChevronRight, User, Search, Clock, PlusCircle, Loader2
 } from 'lucide-react';
 
 const API = import.meta.env.VITE_API_URL || '/api';
@@ -20,7 +20,6 @@ type Step =
   | 'select_society'
   | 'get_gps'
   | 'face_verification'
-  | 'take_photo'
   | 'submitting'
   | 'success';
 
@@ -75,7 +74,6 @@ export default function SupervisorScanPage() {
   const [modelsLoaded, setModelsLoaded] = useState(false);
   const [faceDetected, setFaceDetected] = useState(false);
   const [faceVerified, setFaceVerified] = useState<boolean | null>(null);
-  const [faceMatchScore, setFaceMatchScore] = useState<number | undefined>();
   const [gpsData, setGpsData] = useState<GeolocationCoordinates | null>(null);
   const [lastVisitResult, setLastVisitResult] = useState<any>(null);
 
@@ -261,7 +259,6 @@ export default function SupervisorScanPage() {
     navigator.geolocation.getCurrentPosition(
       (pos) => proceedToFace(pos.coords),
       () => {
-        // Fallback: allow proceeding even if GPS is unavailable on desktop/indoor
         proceedToFace(null);
       },
       { enableHighAccuracy: true, timeout: 6000, maximumAge: 0 }
@@ -289,7 +286,6 @@ export default function SupervisorScanPage() {
       if (distance < FACE_MATCH_THRESHOLD) {
         if (detectionIntervalRef.current) clearInterval(detectionIntervalRef.current);
         setFaceVerified(true);
-        setFaceMatchScore(distance);
         toast.success('Face verified!');
         captureAndSubmit(true, distance);
       } else {
@@ -297,7 +293,6 @@ export default function SupervisorScanPage() {
         toast.error('Face did not match. Please try again.');
       }
     } else {
-      // Fallback if no descriptor
       if (detectionIntervalRef.current) clearInterval(detectionIntervalRef.current);
       captureAndSubmit(false, undefined);
     }
@@ -367,325 +362,411 @@ export default function SupervisorScanPage() {
       s.address?.toLowerCase().includes(societySearch.toLowerCase())
   );
 
+  const currentTime = new Date().toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
   return (
-    <div
-      className="min-h-screen w-full flex flex-col items-center justify-center p-4 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-slate-100"
-      style={
-        agency?.background_url
-          ? { backgroundImage: `url(${agency.background_url})`, backgroundSize: 'cover', backgroundPosition: 'center' }
-          : undefined
-      }
-    >
+    <div className="flex flex-col font-sans relative h-[100dvh] max-h-[100dvh] overflow-hidden bg-[#e6f0fa]">
       <canvas ref={canvasRef} className="hidden" />
 
-      <div className="w-full max-w-md bg-white/95 backdrop-blur-xl text-slate-900 rounded-3xl shadow-2xl border border-white/60 overflow-hidden">
-        {/* Top Agency Header */}
-        <div className="bg-gradient-to-r from-[#1e3a8a] to-[#312e81] px-5 py-4 text-white flex items-center gap-3">
-          {agency?.logo_url ? (
-            <img src={agency.logo_url} alt={agency.name} className="w-11 h-11 rounded-xl bg-white object-contain p-1 shrink-0" />
-          ) : (
-            <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-6 h-6 text-white" />
+      {/* ── Full Screen Background matching Watchman ScanPage ── */}
+      <div className="absolute inset-0 z-0 pointer-events-none">
+        {agency?.background_url ? (
+          <img src={agency.background_url} alt="Background" className="w-full h-full object-cover object-center" />
+        ) : (
+          <div className="w-full h-full bg-gradient-to-br from-blue-900 via-blue-800 to-blue-700" />
+        )}
+      </div>
+
+      {/* Main Content wrapper */}
+      <div className="relative z-10 flex flex-col h-full max-h-[100dvh] overflow-hidden justify-between px-4 py-2 sm:py-3">
+        {/* ── Brand Header: Top pill + Centered Agency Logo & Name ── */}
+        <div className="shrink-0 w-full flex flex-col relative">
+          <div className="flex items-center justify-between mb-1">
+            <div className="flex items-center gap-1.5 bg-white/90 px-3 py-1.5 rounded-full shadow-xs border border-white/60 text-[#1a2a5e] font-bold text-xs">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#1a3db5]" />
+              <span>Supervisor Portal</span>
             </div>
-          )}
-          <div className="min-w-0 flex-1">
-            <p className="text-[10px] uppercase tracking-widest font-bold text-indigo-200">Supervisor Portal</p>
-            <h1 className="font-black text-base truncate">{agency?.name || 'Security Agency'}</h1>
+            <div className="text-white text-xs font-bold flex items-center gap-1.5 bg-[#1a2a5e]/75 px-3 py-1.5 rounded-full backdrop-blur-sm shadow-xs border border-white/20">
+              <Clock className="w-3.5 h-3.5 text-white/90" /> {currentTime}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-center py-1">
+            {agency?.logo_url ? (
+              <img
+                src={agency.logo_url}
+                alt={agency.name || 'Agency Logo'}
+                className="object-contain drop-shadow-[0_8px_16px_rgba(0,0,0,0.2)] h-[9vh] max-h-[80px] min-h-[60px]"
+              />
+            ) : (
+              <div className="w-16 h-16 rounded-full bg-white/90 flex items-center justify-center border-2 border-white shadow-lg">
+                <ShieldCheck className="w-8 h-8 text-[#1a3db5]" />
+              </div>
+            )}
+          </div>
+
+          <div className="text-center">
+            {agency?.name && (
+              <p className="text-[#1a2a5e] text-[20px] sm:text-[22px] font-black tracking-wide leading-tight mb-0.5 drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)]">
+                {agency.name}
+              </p>
+            )}
           </div>
         </div>
 
-        <div className="p-5">
-          {step === 'loading' && (
-            <div className="py-12 text-center">
-              <div className="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-              <p className="text-sm font-semibold text-slate-600">Loading...</p>
-            </div>
-          )}
-
-          {step === 'error' && (
-            <div className="py-10 text-center space-y-3">
-              <AlertCircle className="w-12 h-12 text-rose-500 mx-auto" />
-              <h2 className="font-bold text-lg text-slate-900">Link Unavailable</h2>
-              <p className="text-sm text-slate-600">{errorMsg}</p>
-            </div>
-          )}
-
-          {step === 'enter_id' && (
-            <div className="space-y-4">
-              <div className="text-center">
-                <h2 className="text-xl font-black text-slate-900">Supervisor Check-In</h2>
-                <p className="text-xs text-slate-600 mt-1">
-                  Enter your Supervisor ID to select your current society and mark your visit.
+        {/* ── Center Content Card ── */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-1 pb-2 flex flex-col justify-center">
+          <div className="w-full max-w-sm mx-auto my-auto">
+            {(step === 'loading' || step === 'submitting') && (
+              <div className="bg-white/95 backdrop-blur-xl border border-white/80 rounded-[1.5rem] px-6 py-10 shadow-[0_8px_30px_rgba(0,0,0,0.12)] text-center">
+                <Loader2 className="w-9 h-9 text-[#1a3db5] animate-spin mx-auto" />
+                <p className="text-[#1a2a5e] mt-3 font-bold text-sm">
+                  {step === 'submitting' ? 'Recording Society Visit...' : 'Loading...'}
                 </p>
               </div>
+            )}
 
-              {errorMsg && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" /> {errorMsg}
+            {step === 'error' && (
+              <div className="bg-white/95 backdrop-blur-xl border border-white/80 rounded-[1.5rem] px-6 py-10 shadow-[0_8px_30px_rgba(0,0,0,0.12)] text-center space-y-2">
+                <AlertCircle className="w-11 h-11 text-red-600 mx-auto" />
+                <h2 className="text-red-700 text-lg font-black">Link Unavailable</h2>
+                <p className="text-[#4a5580] text-xs font-medium">{errorMsg}</p>
+              </div>
+            )}
+
+            {step === 'enter_id' && (
+              <div className="bg-white/95 backdrop-blur-xl border border-white/80 rounded-[1.5rem] px-5 pt-4 pb-4 shadow-[0_8px_30px_rgba(0,0,0,0.1)] text-center">
+                <div className="w-10 h-10 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-2 border border-blue-100">
+                  <User className="w-5 h-5 text-[#1a3db5]" />
                 </div>
-              )}
+                <h2 className="text-[#1a2a5e] text-[19px] font-black tracking-tight mb-0.5">
+                  Supervisor Check-In
+                </h2>
+                <p className="text-[#4a5580] text-[11px] font-semibold mb-3.5 leading-snug px-2">
+                  Enter your Supervisor ID to select your current society and mark your visit.
+                </p>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">Supervisor ID</label>
-                <input
-                  type="text"
-                  value={employeeId}
-                  onChange={(e) => setEmployeeId(e.target.value.toUpperCase())}
-                  onKeyDown={(e) => e.key === 'Enter' && handleLookup()}
-                  placeholder="e.g. SUP-001"
-                  className="w-full px-4 py-3 rounded-xl border-2 border-slate-200 focus:border-indigo-600 focus:outline-none font-mono font-bold text-base uppercase text-slate-900"
-                />
-              </div>
-
-              <button
-                onClick={handleLookup}
-                disabled={!employeeId.trim()}
-                className={`w-full py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 text-sm transition-all ${
-                  employeeId.trim()
-                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-600/25'
-                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                Continue <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          {step === 'face_registration' && (
-            <div className="space-y-3">
-              <div className="text-center">
-                <h2 className="text-lg font-black text-slate-900">First-Time Face Setup</h2>
-                <p className="text-xs text-slate-600">Look straight at the camera to register your face</p>
-              </div>
-              <div className={`aspect-[3/4] max-h-[300px] mx-auto rounded-2xl overflow-hidden relative border-2 ${faceDetected ? 'border-emerald-500' : 'border-slate-300'}`}>
-                <video ref={videoCallbackRef} autoPlay playsInline muted className="w-full h-full object-cover scale-x-[-1]" />
-                {!faceDetected && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/40">
-                    <span className="text-white text-xs font-semibold bg-black/60 px-3 py-1 rounded-full">
-                      Position your face in frame...
-                    </span>
+                {errorMsg && (
+                  <div className="bg-red-50 border border-red-200 text-red-700 text-xs font-semibold p-2.5 rounded-xl mb-3 flex items-center justify-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 shrink-0" /> {errorMsg}
                   </div>
                 )}
-              </div>
-              <button
-                onClick={registerFace}
-                disabled={!modelsLoaded || !faceDetected}
-                className={`w-full py-3 rounded-xl font-bold flex items-center justify-center gap-2 text-white ${
-                  faceDetected ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-emerald-600/40 cursor-not-allowed'
-                }`}
-              >
-                <ScanFace className="w-4 h-4" /> Register Face
-              </button>
-            </div>
-          )}
 
-          {step === 'select_society' && supervisor && (
-            <div className="space-y-4">
-              {/* Supervisor Identity */}
-              <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-3 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-full bg-indigo-600 text-white flex items-center justify-center font-bold">
-                    <User className="w-4 h-4" />
+                <div className="relative mb-3">
+                  <div className="absolute left-3.5 top-1/2 -translate-y-1/2">
+                    <svg className="w-4 h-4 text-[#1a3db5]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <rect x="2" y="5" width="20" height="14" rx="2" strokeWidth="1.75" />
+                      <path d="M8 10h8M8 14h4" strokeWidth="1.75" strokeLinecap="round" />
+                    </svg>
                   </div>
-                  <div>
-                    <p className="font-bold text-sm text-slate-900">{supervisor.full_name}</p>
-                    <p className="text-[11px] font-mono font-semibold text-indigo-700">{supervisor.employee_id}</p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => {
-                    setSupervisor(null);
-                    setSelectedSociety(null);
-                    setStep('enter_id');
-                  }}
-                  className="text-xs font-semibold text-indigo-600 hover:underline"
-                >
-                  Switch ID
-                </button>
-              </div>
-
-              {/* Today's Visited Societies */}
-              {todaysVisits.length > 0 && (
-                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
-                  <p className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5" /> Today&apos;s Marked Visits ({todaysVisits.length})
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {todaysVisits.map((v) => (
-                      <span
-                        key={v.id}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-emerald-300 text-[11px] font-semibold text-emerald-900"
-                      >
-                        <CheckCircle className="w-3 h-3 text-emerald-600" />
-                        {v.society_name} ({new Date(v.visit_time).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })})
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Select Current Society */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Select Current Society ({societies.length})
-                </label>
-                <div className="relative mb-2">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    value={societySearch}
-                    onChange={(e) => setSocietySearch(e.target.value)}
-                    placeholder="Search society name..."
-                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-indigo-500"
+                    placeholder="E.g. SUP-001"
+                    value={employeeId}
+                    onChange={(e) => {
+                      setEmployeeId(e.target.value.toUpperCase());
+                      setErrorMsg('');
+                    }}
+                    onKeyDown={(e) => e.key === 'Enter' && handleLookup()}
+                    autoFocus
+                    className="w-full py-3 pl-10 pr-3.5 rounded-xl border-2 border-gray-200 bg-white text-[#1a2a5e] text-[14px] font-bold tracking-[0.12em] focus:border-[#1a3db5] focus:ring-4 focus:ring-blue-100 outline-none transition-all placeholder-gray-400 uppercase"
                   />
                 </div>
 
-                <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
-                  {filteredSocieties.length === 0 ? (
-                    <p className="text-center text-xs text-slate-500 py-6">No societies found</p>
-                  ) : (
-                    filteredSocieties.map((soc) => {
-                      const active = selectedSociety?.id === soc.id;
-                      return (
-                        <button
-                          key={soc.id}
-                          onClick={() => setSelectedSociety(soc)}
-                          className={`w-full text-left p-3 rounded-xl border-2 transition-all flex items-center gap-2.5 ${
-                            active
-                              ? 'border-indigo-600 bg-indigo-50 shadow-sm'
-                              : 'border-slate-200 bg-white hover:border-indigo-300'
-                          }`}
-                        >
-                          <Building2 className={`w-5 h-5 shrink-0 ${active ? 'text-indigo-600' : 'text-slate-400'}`} />
-                          <div className="min-w-0 flex-1">
-                            <p className={`font-bold text-sm truncate ${active ? 'text-indigo-950' : 'text-slate-800'}`}>
-                              {soc.name}
-                            </p>
-                            <p className="text-[11px] text-slate-500 truncate">{soc.address}</p>
-                          </div>
-                          {active && <CheckCircle className="w-5 h-5 text-indigo-600 shrink-0" />}
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Inspection Notes (Optional)</label>
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="e.g. All guards on duty, register checked"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <button
-                onClick={handleSelectSocietyAndProceed}
-                disabled={!selectedSociety}
-                className={`w-full py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 text-sm transition-all ${
-                  selectedSociety
-                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-600/25'
-                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                <Camera className="w-4 h-4" /> Scan Photo &amp; Mark Entry
-              </button>
-            </div>
-          )}
-
-          {step === 'get_gps' && (
-            <div className="py-10 text-center">
-              <MapPin className="w-10 h-10 text-indigo-600 mx-auto mb-3 animate-bounce" />
-              <h2 className="font-bold text-base text-slate-900">Getting Location...</h2>
-              <p className="text-xs text-slate-500 mt-1">Verifying society GPS coordinates</p>
-            </div>
-          )}
-
-          {step === 'face_verification' && selectedSociety && (
-            <div className="space-y-3">
-              <div className="text-center">
-                <span className="inline-block px-3 py-1 rounded-full bg-indigo-100 text-indigo-800 text-xs font-bold mb-1">
-                  {selectedSociety.name}
-                </span>
-                <h2 className="text-lg font-black text-slate-900">
-                  {faceVerified === false ? 'Face Mismatch - Retry' : 'Scan Photo to Mark Entry'}
-                </h2>
-                <p className="text-xs text-slate-600">Look into the camera to verify your identity &amp; capture selfie</p>
-              </div>
-
-              <div className={`aspect-[3/4] max-h-[300px] mx-auto rounded-2xl overflow-hidden relative border-4 ${faceDetected ? 'border-emerald-500' : 'border-slate-300'}`}>
-                <video ref={videoCallbackRef} autoPlay playsInline muted className="w-full h-full object-cover scale-x-[-1]" />
-                {faceDetected && (
-                  <div className="absolute bottom-2 left-0 right-0 flex justify-center">
-                    <span className="bg-emerald-600 text-white text-xs font-bold px-3 py-1 rounded-full flex items-center gap-1 shadow">
-                      <CheckCircle className="w-3.5 h-3.5" /> Face Detected
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex gap-2">
                 <button
-                  onClick={() => {
-                    stopCamera();
-                    setStep('select_society');
-                  }}
-                  className="px-4 py-3 rounded-xl border border-slate-300 font-semibold text-sm text-slate-700"
-                >
-                  Back
-                </button>
-                <button
-                  onClick={verifyFaceAndCapture}
-                  disabled={!faceDetected}
-                  className={`flex-1 py-3 rounded-xl font-bold flex items-center justify-center gap-2 text-white ${
-                    faceDetected ? 'bg-emerald-600 hover:bg-emerald-700 shadow-lg' : 'bg-emerald-600/40 cursor-not-allowed'
+                  onClick={handleLookup}
+                  disabled={!employeeId.trim()}
+                  className={`w-full py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all text-[15px] mb-3.5 ${
+                    employeeId.trim()
+                      ? 'bg-[#1a3db5] hover:bg-[#1530a0] text-white shadow-md'
+                      : 'bg-gray-200 text-gray-500 cursor-not-allowed'
                   }`}
                 >
-                  <ScanFace className="w-5 h-5" /> Verify &amp; Mark Entry
+                  Continue <ChevronRight className="w-4 h-4" />
+                </button>
+
+                <div className="flex items-center justify-around border-t border-gray-100 pt-2.5">
+                  <div className="flex flex-col items-center gap-1">
+                    <div className="w-8 h-8 rounded-full bg-blue-50 flex items-center justify-center">
+                      <Building2 className="w-4 h-4 text-[#1a3db5]" />
+                    </div>
+                    <span className="text-[9px] text-[#4a5580] font-semibold text-center leading-tight">
+                      Multi-Society<br />Visits
+                    </span>
+                  </div>
+                  <div className="w-px h-8 bg-gray-100" />
+                  <div className="flex flex-col items-center gap-1">
+                    <div className="w-8 h-8 rounded-full bg-blue-50 flex items-center justify-center">
+                      <ScanFace className="w-4 h-4 text-[#1a3db5]" />
+                    </div>
+                    <span className="text-[9px] text-[#4a5580] font-semibold text-center leading-tight">
+                      Face<br />Verified
+                    </span>
+                  </div>
+                  <div className="w-px h-8 bg-gray-100" />
+                  <div className="flex flex-col items-center gap-1">
+                    <div className="w-8 h-8 rounded-full bg-blue-50 flex items-center justify-center">
+                      <MapPin className="w-4 h-4 text-[#1a3db5]" />
+                    </div>
+                    <span className="text-[9px] text-[#4a5580] font-semibold text-center leading-tight">
+                      GPS<br />Tagged
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {step === 'face_registration' && (
+              <div className="bg-white/95 backdrop-blur-xl border border-white/80 rounded-[1.5rem] p-4 shadow-[0_8px_30px_rgba(0,0,0,0.12)] space-y-3">
+                <div className="text-center">
+                  <h2 className="text-base font-black text-[#1a2a5e]">First-Time Face Setup</h2>
+                  <p className="text-xs text-[#4a5580] font-medium">
+                    Look straight at the camera to register your face
+                  </p>
+                </div>
+                <div
+                  className={`aspect-[3/4] max-h-[280px] mx-auto rounded-2xl overflow-hidden relative border-2 ${
+                    faceDetected ? 'border-emerald-500' : 'border-gray-300'
+                  }`}
+                >
+                  <video ref={videoCallbackRef} autoPlay playsInline muted className="w-full h-full object-cover scale-x-[-1]" />
+                  {!faceDetected && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/40">
+                      <span className="text-white text-xs font-semibold bg-black/60 px-3 py-1 rounded-full">
+                        Position your face in frame...
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <button
+                  onClick={registerFace}
+                  disabled={!modelsLoaded || !faceDetected}
+                  className={`w-full py-3 rounded-xl font-bold flex items-center justify-center gap-2 text-white ${
+                    faceDetected ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-emerald-600/40 cursor-not-allowed'
+                  }`}
+                >
+                  <ScanFace className="w-4 h-4" /> Register Face
                 </button>
               </div>
-            </div>
-          )}
+            )}
 
-          {step === 'submitting' && (
-            <div className="py-12 text-center">
-              <div className="w-10 h-10 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-              <p className="text-sm font-bold text-slate-800">Recording Society Visit...</p>
-            </div>
-          )}
+            {step === 'select_society' && supervisor && (
+              <div className="bg-white/95 backdrop-blur-xl border border-white/80 rounded-[1.5rem] p-4 shadow-[0_8px_30px_rgba(0,0,0,0.12)] space-y-3">
+                {/* Supervisor Identity */}
+                <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-full bg-[#1a3db5] text-white flex items-center justify-center font-bold shrink-0">
+                      <User className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="font-black text-xs text-[#1a2a5e]">{supervisor.full_name}</p>
+                      <p className="text-[10px] font-mono font-bold text-[#1a3db5]">{supervisor.employee_id}</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setSupervisor(null);
+                      setSelectedSociety(null);
+                      setStep('enter_id');
+                    }}
+                    className="text-xs font-bold text-[#1a3db5] hover:underline"
+                  >
+                    Switch ID
+                  </button>
+                </div>
 
-          {step === 'success' && lastVisitResult && (
-            <div className="py-6 text-center space-y-4">
-              <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-                <CheckCircle className="w-10 h-10" />
+                {/* Today's Visited Societies */}
+                {todaysVisits.length > 0 && (
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                    <p className="text-[10px] font-extrabold text-emerald-900 uppercase tracking-wider mb-1.5 flex items-center gap-1">
+                      <Clock className="w-3 h-3" /> Today&apos;s Marked Visits ({todaysVisits.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {todaysVisits.map((v) => (
+                        <span
+                          key={v.id}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-emerald-300 text-[10px] font-bold text-emerald-900"
+                        >
+                          <CheckCircle className="w-3 h-3 text-emerald-600" />
+                          {v.society_name} (
+                          {new Date(v.visit_time).toLocaleTimeString('en-IN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: true,
+                          })}
+                          )
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Select Current Society */}
+                <div>
+                  <label className="block text-xs font-bold text-[#1a2a5e] mb-1.5">
+                    Select Current Society ({societies.length})
+                  </label>
+                  <div className="relative mb-2">
+                    <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={societySearch}
+                      onChange={(e) => setSocietySearch(e.target.value)}
+                      placeholder="Search society name..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 bg-white text-[#1a2a5e] text-xs font-semibold focus:outline-none focus:border-[#1a3db5]"
+                    />
+                  </div>
+
+                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                    {filteredSocieties.length === 0 ? (
+                      <p className="text-center text-xs text-gray-500 py-4">No societies found</p>
+                    ) : (
+                      filteredSocieties.map((soc) => {
+                        const active = selectedSociety?.id === soc.id;
+                        return (
+                          <button
+                            key={soc.id}
+                            onClick={() => setSelectedSociety(soc)}
+                            className={`w-full text-left p-2.5 rounded-xl border-2 transition-all flex items-center gap-2.5 ${
+                              active
+                                ? 'border-[#1a3db5] bg-blue-50 shadow-xs'
+                                : 'border-gray-200 bg-white hover:border-blue-300'
+                            }`}
+                          >
+                            <Building2 className={`w-4 h-4 shrink-0 ${active ? 'text-[#1a3db5]' : 'text-gray-400'}`} />
+                            <div className="min-w-0 flex-1">
+                              <p className={`font-bold text-xs truncate ${active ? 'text-[#1a2a5e]' : 'text-gray-800'}`}>
+                                {soc.name}
+                              </p>
+                              <p className="text-[10px] text-gray-500 truncate">{soc.address}</p>
+                            </div>
+                            {active && <CheckCircle className="w-4 h-4 text-[#1a3db5] shrink-0" />}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#1a2a5e] mb-1">
+                    Inspection Notes (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="e.g. All guards on duty, register checked"
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-[#1a2a5e] text-xs font-medium focus:outline-none focus:border-[#1a3db5]"
+                  />
+                </div>
+
+                <button
+                  onClick={handleSelectSocietyAndProceed}
+                  disabled={!selectedSociety}
+                  className={`w-full py-3 rounded-xl font-bold flex items-center justify-center gap-2 text-sm transition-all ${
+                    selectedSociety
+                      ? 'bg-[#1a3db5] hover:bg-[#1530a0] text-white shadow-md'
+                      : 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                  }`}
+                >
+                  <Camera className="w-4 h-4" /> Scan Photo &amp; Mark Entry
+                </button>
               </div>
-              <div>
-                <h2 className="text-xl font-black text-slate-900">Entry Marked!</h2>
-                <p className="text-sm text-slate-600 mt-1">
-                  <span className="font-bold text-indigo-700">{lastVisitResult.society_name}</span>
-                </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  {new Date(lastVisitResult.visit_time).toLocaleString('en-IN', {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  })}
-                </p>
-              </div>
+            )}
 
-              <button
-                onClick={() => {
-                  setSelectedSociety(null);
-                  setStep('select_society');
-                }}
-                className="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/25"
-              >
-                <PlusCircle className="w-4 h-4" /> Mark Next Society Visit
-              </button>
-            </div>
-          )}
+            {step === 'get_gps' && (
+              <div className="bg-white/95 backdrop-blur-xl border border-white/80 rounded-[1.5rem] px-6 py-10 shadow-[0_8px_30px_rgba(0,0,0,0.12)] text-center">
+                <MapPin className="w-10 h-10 text-[#1a3db5] mx-auto mb-3 animate-bounce" />
+                <h2 className="font-black text-base text-[#1a2a5e]">Getting Location...</h2>
+                <p className="text-xs text-[#4a5580] font-medium mt-1">Verifying society GPS coordinates</p>
+              </div>
+            )}
+
+            {step === 'face_verification' && selectedSociety && (
+              <div className="bg-white/95 backdrop-blur-xl border border-white/80 rounded-[1.5rem] p-4 shadow-[0_8px_30px_rgba(0,0,0,0.12)] space-y-3">
+                <div className="text-center">
+                  <span className="inline-block px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-[#1a3db5] text-xs font-bold mb-1">
+                    {selectedSociety.name}
+                  </span>
+                  <h2 className="text-base font-black text-[#1a2a5e]">
+                    {faceVerified === false ? 'Face Mismatch - Retry' : 'Scan Photo to Mark Entry'}
+                  </h2>
+                  <p className="text-xs text-[#4a5580] font-medium">
+                    Look into the camera to verify your identity &amp; capture selfie
+                  </p>
+                </div>
+
+                <div
+                  className={`aspect-[3/4] max-h-[260px] mx-auto rounded-2xl overflow-hidden relative border-4 ${
+                    faceDetected ? 'border-emerald-500' : 'border-gray-300'
+                  }`}
+                >
+                  <video ref={videoCallbackRef} autoPlay playsInline muted className="w-full h-full object-cover scale-x-[-1]" />
+                  {faceDetected && (
+                    <div className="absolute bottom-2 left-0 right-0 flex justify-center">
+                      <span className="bg-emerald-600 text-white text-xs font-bold px-3 py-1 rounded-full flex items-center gap-1 shadow">
+                        <CheckCircle className="w-3.5 h-3.5" /> Face Detected
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => {
+                      stopCamera();
+                      setStep('select_society');
+                    }}
+                    className="px-4 py-3 rounded-xl border border-gray-300 bg-white font-bold text-xs text-[#1a2a5e]"
+                  >
+                    Back
+                  </button>
+                  <button
+                    onClick={verifyFaceAndCapture}
+                    disabled={!faceDetected}
+                    className={`flex-1 py-3 rounded-xl font-bold flex items-center justify-center gap-2 text-white text-sm ${
+                      faceDetected ? 'bg-emerald-600 hover:bg-emerald-700 shadow-md' : 'bg-emerald-600/40 cursor-not-allowed'
+                    }`}
+                  >
+                    <ScanFace className="w-4 h-4" /> Verify &amp; Mark Entry
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {step === 'success' && lastVisitResult && (
+              <div className="bg-white/95 backdrop-blur-xl border border-white/80 rounded-[1.5rem] p-6 shadow-[0_8px_30px_rgba(0,0,0,0.12)] text-center space-y-4">
+                <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                  <CheckCircle className="w-10 h-10" />
+                </div>
+                <div>
+                  <h2 className="text-xl font-black text-[#1a2a5e]">Entry Marked!</h2>
+                  <p className="text-sm font-bold text-[#1a3db5] mt-1">{lastVisitResult.society_name}</p>
+                  <p className="text-xs text-[#4a5580] font-medium mt-1">
+                    {new Date(lastVisitResult.visit_time).toLocaleString('en-IN', {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })}
+                  </p>
+                </div>
+
+                <button
+                  onClick={() => {
+                    setSelectedSociety(null);
+                    setStep('select_society');
+                  }}
+                  className="w-full py-3.5 rounded-xl bg-[#1a3db5] hover:bg-[#1530a0] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md"
+                >
+                  <PlusCircle className="w-4 h-4" /> Mark Next Society Visit
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>
