@@ -8,6 +8,7 @@ import LoginPage from './pages/auth/LoginPage';
 
 // Public QR Scan page (no auth required)
 import ScanPage from './pages/scan/ScanPage';
+import SupervisorScanPage from './pages/scan/SupervisorScanPage';
 
 // Agency / Super Admin pages
 import AgencyLayout from './pages/agency/AgencyLayout';
@@ -15,6 +16,7 @@ import AgencyDashboard from './pages/agency/AgencyDashboard';
 import AgenciesPage from './pages/agency/AgenciesPage';
 import SocietiesPage from './pages/agency/SocietiesPage';
 import WatchmenPage from './pages/agency/WatchmenPage';
+import SupervisorsPage from './pages/agency/SupervisorsPage';
 import ShiftsPage from './pages/agency/ShiftsPage';
 import AssignmentsPage from './pages/agency/AssignmentsPage';
 import AttendancePage from './pages/agency/AttendancePage';
@@ -82,6 +84,7 @@ export default function App() {
 
           {/* PUBLIC QR Scan page — no auth required */}
           <Route path="/scan/:token" element={<ScanPage />} />
+          <Route path="/supervisor-scan/:token" element={<SupervisorScanPage />} />
 
           {/* ── AGENCY ADMIN PORTAL (/admin) ─────────────────────────────────── */}
           <Route
@@ -95,6 +98,7 @@ export default function App() {
             <Route index element={<AgencyDashboard />} />
             <Route path="societies" element={<SocietiesPage />} />
             <Route path="watchmen" element={<WatchmenPage />} />
+            <Route path="supervisors" element={<SupervisorsPage />} />
             <Route path="shifts" element={<ShiftsPage />} />
             <Route path="assignments" element={<AssignmentsPage />} />
             <Route path="attendance" element={<AttendancePage />} />
@@ -120,6 +124,7 @@ export default function App() {
             <Route path="agencies" element={<AgenciesPage />} />
             <Route path="societies" element={<SocietiesPage />} />
             <Route path="watchmen" element={<WatchmenPage />} />
+            <Route path="supervisors" element={<SupervisorsPage />} />
             <Route path="shifts" element={<ShiftsPage />} />
             <Route path="gates" element={<GatesPage />} />
             <Route path="assignments" element={<AssignmentsPage />} />

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { authenticate, requireRole } from '../middleware/auth';
 import { asyncHandler } from '../middleware/errorHandler';
-import { Watchman, Attendance, Assignment, Society, Agency } from '../models';
+import { Watchman, Attendance, Assignment, Society, Agency, Supervisor, SupervisorVisit } from '../models';
 import mongoose from 'mongoose';
 
 const router = Router();
@@ -1005,6 +1005,151 @@ router.get('/watchman-journey', asyncHandler(async (req: Request, res: Response)
     stats: { totalDays, presentDays, lateDays, absentDays },
     startDate: startDate.toISOString().split('T')[0],
     endDate: endDate.toISOString().split('T')[0],
+  });
+}));
+
+/**
+ * GET /api/reports/supervisors-monthly?year=&month=&agency_id=&supervisor_id=
+ * Monthly report of supervisor visits showing which societies per day each supervisor visited.
+ * - agency_admin: scoped strictly to their own agency
+ * - super_admin: sees all agencies, or filtered by agency_id
+ */
+router.get('/supervisors-monthly', asyncHandler(async (req: Request, res: Response) => {
+  const agencyId = getAgencyId(req);
+  const supervisorId = (req.query.supervisor_id || req.query.supervisorId) as string;
+  const year = parseInt(req.query.year as string) || new Date().getFullYear();
+  const month = parseInt(req.query.month as string) || new Date().getMonth() + 1;
+
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
+  const endDate = new Date(Date.UTC(year, month - 1, daysInMonth, 23, 59, 59, 999));
+
+  const supFilter: any = {};
+  if (agencyId && mongoose.Types.ObjectId.isValid(agencyId)) {
+    supFilter.agency_id = new mongoose.Types.ObjectId(agencyId);
+  }
+  if (supervisorId && mongoose.Types.ObjectId.isValid(supervisorId)) {
+    supFilter._id = new mongoose.Types.ObjectId(supervisorId);
+  }
+
+  const supervisors = await Supervisor.find(supFilter)
+    .populate<{ agency_id: any }>('agency_id', 'name phone email logo_url')
+    .sort({ full_name: 1 })
+    .lean();
+
+  const visitMatch: any = {
+    $or: [
+      { visit_date: { $gte: startDate, $lte: endDate } },
+      { visit_time: { $gte: startDate, $lte: endDate } },
+    ],
+  };
+  if (agencyId && mongoose.Types.ObjectId.isValid(agencyId)) {
+    visitMatch.agency_id = new mongoose.Types.ObjectId(agencyId);
+  }
+  if (supervisorId && mongoose.Types.ObjectId.isValid(supervisorId)) {
+    visitMatch.supervisor_id = new mongoose.Types.ObjectId(supervisorId);
+  }
+
+  const visits = await SupervisorVisit.find(visitMatch)
+    .populate<{ society_id: any }>('society_id', 'name address')
+    .sort({ visit_time: 1 })
+    .lean();
+
+  // Group visits by supervisor_id and day of month
+  const visitsBySup: Record<string, typeof visits> = {};
+  for (const v of visits) {
+    const sid = v.supervisor_id.toString();
+    if (!visitsBySup[sid]) visitsBySup[sid] = [];
+    visitsBySup[sid].push(v);
+  }
+
+  const supervisorReports = supervisors.map((sup) => {
+    const sid = sup._id.toString();
+    const supVisits = visitsBySup[sid] || [];
+
+    const dailyVisits: Record<
+      number,
+      Array<{
+        visit_id: string;
+        society_id: string;
+        society_name: string;
+        visit_time: Date;
+        face_verified: boolean;
+        distance_from_society: number | null;
+        selfie_url: string | null;
+        notes: string | null;
+      }>
+    > = {};
+
+    const societyCounts: Record<string, { society_id: string; society_name: string; visit_count: number }> = {};
+    const uniqueDays = new Set<number>();
+
+    for (const v of supVisits) {
+      const refDate = v.visit_time ? new Date(v.visit_time) : new Date(v.visit_date);
+      const day = refDate.getUTCDate();
+      uniqueDays.add(day);
+
+      if (!dailyVisits[day]) dailyVisits[day] = [];
+
+      const socId = v.society_id?._id ? v.society_id._id.toString() : v.society_id?.toString() || 'unknown';
+      const socName = v.society_id?.name || 'Unknown Society';
+
+      dailyVisits[day].push({
+        visit_id: v._id.toString(),
+        society_id: socId,
+        society_name: socName,
+        visit_time: v.visit_time,
+        face_verified: !!v.face_verified,
+        distance_from_society: v.distance_from_society ?? null,
+        selfie_url: v.selfie_url || null,
+        notes: v.notes || null,
+      });
+
+      if (!societyCounts[socId]) {
+        societyCounts[socId] = { society_id: socId, society_name: socName, visit_count: 0 };
+      }
+      societyCounts[socId].visit_count++;
+    }
+
+    const agencyObj = sup.agency_id && typeof sup.agency_id === 'object' ? sup.agency_id : null;
+
+    return {
+      supervisor_id: sid,
+      employee_id: sup.employee_id,
+      full_name: sup.full_name,
+      phone: sup.phone || '',
+      status: sup.status,
+      agency_id: agencyObj?._id?.toString() || sup.agency_id?.toString() || '',
+      agency_name: agencyObj?.name || '',
+      total_visits: supVisits.length,
+      unique_days_visited: uniqueDays.size,
+      unique_societies_visited: Object.keys(societyCounts).length,
+      daily_visits: dailyVisits,
+      society_summary: Object.values(societyCounts).sort((a, b) => b.visit_count - a.visit_count),
+    };
+  });
+
+  let selectedAgency: any = null;
+  if (agencyId && mongoose.Types.ObjectId.isValid(agencyId)) {
+    const ag = await Agency.findById(agencyId).select('name phone email logo_url').lean();
+    if (ag) {
+      selectedAgency = {
+        id: ag._id.toString(),
+        name: ag.name,
+        phone: ag.phone,
+        email: ag.email,
+        logo_url: ag.logo_url,
+      };
+    }
+  }
+
+  res.json({
+    success: true,
+    year,
+    month,
+    daysInMonth,
+    agency: selectedAgency,
+    supervisors: supervisorReports,
   });
 }));
 

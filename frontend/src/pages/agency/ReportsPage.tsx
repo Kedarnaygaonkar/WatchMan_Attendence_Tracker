@@ -35,7 +35,7 @@ import api from '../../api/client';
 import { useAuthStore } from '../../stores/authStore';
 import toast from 'react-hot-toast';
 
-type ReportTab = 'daily' | 'monthly' | 'watchmen' | 'suspicious';
+type ReportTab = 'daily' | 'monthly' | 'watchmen' | 'supervisor' | 'suspicious';
 
 interface Society {
   id: string;
@@ -177,6 +177,8 @@ export default function ReportsPage() {
   const [agencyId, setAgencyId] = useState('');
 
   const [journeyWatchmanId, setJourneyWatchmanId] = useState('');
+  const [supervisorFilterId, setSupervisorFilterId] = useState('');
+  const [showAllMonthDays, setShowAllMonthDays] = useState(false);
   const [journeyStartDate, setJourneyStartDate] = useState(() => {
     const d = new Date(); d.setDate(d.getDate() - 30); return d.toISOString().split('T')[0];
   });
@@ -244,6 +246,49 @@ export default function ReportsPage() {
       return data.data as SuspiciousRecord[];
     },
     enabled: tab === 'suspicious',
+  });
+
+  const { data: supervisorReportData, isLoading: supervisorReportLoading } = useQuery({
+    queryKey: ['report-supervisors-monthly', year, month, agencyId, supervisorFilterId],
+    queryFn: async () => {
+      const params: any = { year, month };
+      if (isSuperAdmin && agencyId) params.agency_id = agencyId;
+      if (supervisorFilterId) params.supervisor_id = supervisorFilterId;
+      const { data } = await api.get('/reports/supervisors-monthly', { params });
+      return data as {
+        year: number;
+        month: number;
+        daysInMonth: number;
+        agency?: { id: string; name: string } | null;
+        supervisors: Array<{
+          supervisor_id: string;
+          employee_id: string;
+          full_name: string;
+          phone: string;
+          status: string;
+          agency_id: string;
+          agency_name: string;
+          total_visits: number;
+          unique_days_visited: number;
+          unique_societies_visited: number;
+          daily_visits: Record<
+            number,
+            Array<{
+              visit_id: string;
+              society_id: string;
+              society_name: string;
+              visit_time: string;
+              face_verified: boolean;
+              distance_from_society: number | null;
+              selfie_url: string | null;
+              notes: string | null;
+            }>
+          >;
+          society_summary: Array<{ society_id: string; society_name: string; visit_count: number }>;
+        }>;
+      };
+    },
+    enabled: tab === 'supervisor',
   });
 
   const { data: journeyData, isLoading: journeyLoading } = useQuery({
@@ -716,6 +761,125 @@ export default function ReportsPage() {
     downloadCSV([headers, ...rows], `suspicious-records.csv`);
   }
 
+  function exportSupervisorCSV() {
+    if (!supervisorReportData?.supervisors?.length) {
+      toast.error('No supervisor visit data to export');
+      return;
+    }
+    const headers = [
+      'Supervisor ID',
+      'Supervisor Name',
+      'Agency',
+      'Date',
+      'Day',
+      'Society Visited',
+      'Visit Time',
+      'Face Verified',
+      'Distance (m)',
+      'Notes',
+    ];
+    const rows: (string | number)[][] = [];
+    for (const sup of supervisorReportData.supervisors) {
+      for (let day = 1; day <= supervisorReportData.daysInMonth; day++) {
+        const dayVisits = sup.daily_visits?.[day] || [];
+        if (dayVisits.length === 0) continue;
+        const dateObj = new Date(year, month - 1, day);
+        const dateStr = dateObj.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+        const dayName = dateObj.toLocaleDateString('en-IN', { weekday: 'short' });
+        for (const v of dayVisits) {
+          rows.push([
+            sup.employee_id,
+            sup.full_name,
+            sup.agency_name || '',
+            dateStr,
+            dayName,
+            v.society_name,
+            new Date(v.visit_time).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }),
+            v.face_verified ? 'Yes' : 'No',
+            v.distance_from_society !== null ? Math.round(v.distance_from_society) : '',
+            v.notes || '',
+          ]);
+        }
+      }
+    }
+    if (!rows.length) {
+      toast.error('No supervisor visits recorded for this month');
+      return;
+    }
+    downloadCSV([headers, ...rows], `supervisor-visits-${year}-${month}.csv`);
+  }
+
+  function printSupervisorReport() {
+    const el = document.getElementById('printable-supervisor-report');
+    if (!el) {
+      toast.error('Supervisor report is not loaded yet');
+      return;
+    }
+    const monthName = new Date(year, month - 1).toLocaleString('en-IN', { month: 'long' });
+    const existingFrame = document.getElementById('supervisor-report-print-frame');
+    if (existingFrame) existingFrame.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'supervisor-report-print-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      window.print();
+      return;
+    }
+
+    const clone = el.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('.no-print, button').forEach((b) => b.remove());
+
+    doc.open();
+    doc.write(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Supervisor Monthly Visit Report - ${monthName} ${year}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @page { size: A4 portrait; margin: 8mm 10mm; }
+    *, *:before, *:after {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+      color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0 !important; padding: 0 !important;
+      background: #ffffff !important; color: #0f172a !important;
+      font-family: 'Inter', system-ui, sans-serif !important;
+    }
+    .print-avoid-break { break-inside: avoid !important; page-break-inside: avoid !important; }
+    .no-print, button { display: none !important; }
+  </style>
+</head>
+<body class="bg-white text-[#0f172a] p-0">
+  <div style="width: 100%;">${clone.innerHTML}</div>
+</body>
+</html>`);
+    doc.close();
+
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        window.print();
+      }
+    }, 450);
+  }
+
   const { data: watchmenReportList = [], isLoading: watchmenReportLoading } = useQuery({
     queryKey: ['report-watchmen-list', agencyId],
     queryFn: async () => {
@@ -861,6 +1025,7 @@ export default function ReportsPage() {
     { id: 'daily', label: 'Daily Roster Summary', icon: Calendar },
     { id: 'monthly', label: 'Monthly & Society Reports', icon: BarChart3 },
     { id: 'watchmen', label: 'Watchmen Report & Journey', icon: Users },
+    { id: 'supervisor', label: 'Supervisor Visit Report', icon: ShieldCheck },
     { id: 'suspicious', label: 'Suspicious Records', icon: AlertTriangle },
   ];
 
@@ -950,7 +1115,7 @@ export default function ReportsPage() {
           </div>
           <div className="flex gap-3 flex-wrap items-center">
             {tab === 'daily' && <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="input w-44" />}
-            {tab === 'monthly' && (
+            {(tab === 'monthly' || tab === 'supervisor') && (
               <div className="flex gap-2">
                 <select className="input w-36" value={month} onChange={(e) => setMonth(parseInt(e.target.value))}>
                   {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
@@ -963,17 +1128,40 @@ export default function ReportsPage() {
               </div>
             )}
             {isSuperAdmin && (
-              <select value={agencyId} onChange={(e) => { setAgencyId(e.target.value); setSocietyId(''); }} className="input w-52">
+              <select
+                value={agencyId}
+                onChange={(e) => {
+                  setAgencyId(e.target.value);
+                  setSocietyId('');
+                  setSupervisorFilterId('');
+                }}
+                className="input w-52"
+              >
                 <option value="">All Agencies</option>
                 {agencies?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             )}
-            <select value={societyId} onChange={(e) => setSocietyId(e.target.value)} className="input w-52">
-              <option value="">All Societies</option>
-              {societies?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-            {(societyId || agencyId) && (
-              <button onClick={() => { setSocietyId(''); setAgencyId(''); }}
+            {tab === 'supervisor' ? (
+              <select
+                value={supervisorFilterId}
+                onChange={(e) => setSupervisorFilterId(e.target.value)}
+                className="input w-52"
+              >
+                <option value="">All Supervisors</option>
+                {supervisorReportData?.supervisors?.map((s) => (
+                  <option key={s.supervisor_id} value={s.supervisor_id}>
+                    {s.full_name} ({s.employee_id})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select value={societyId} onChange={(e) => setSocietyId(e.target.value)} className="input w-52">
+                <option value="">All Societies</option>
+                {societies?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            )}
+            {(societyId || agencyId || supervisorFilterId) && (
+              <button onClick={() => { setSocietyId(''); setAgencyId(''); setSupervisorFilterId(''); }}
                 className="flex items-center gap-1.5 text-xs text-danger-400 hover:text-danger-300 px-3 py-1.5 rounded-lg hover:bg-danger-500/10 transition-colors border border-danger-500/20">
                 <X className="w-3.5 h-3.5" /> Clear Filters
               </button>
@@ -1021,6 +1209,24 @@ export default function ReportsPage() {
                       </button>
                     </>
                   )}
+                </>
+              )}
+              {tab === 'supervisor' && (
+                <>
+                  <button
+                    onClick={printSupervisorReport}
+                    disabled={!supervisorReportData?.supervisors?.length}
+                    className="bg-brand-600 hover:bg-brand-700 text-white flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all shadow-sm disabled:opacity-50"
+                  >
+                    <Printer className="w-4 h-4" /> Print PDF Report
+                  </button>
+                  <button
+                    onClick={exportSupervisorCSV}
+                    disabled={!supervisorReportData?.supervisors?.length}
+                    className="btn-primary flex items-center gap-2 px-4 py-2 text-sm"
+                  >
+                    <Download className="w-4 h-4" /> Export CSV
+                  </button>
                 </>
               )}
               {tab === 'suspicious' && <button onClick={exportSuspiciousCSV} disabled={!suspiciousData?.length} className="btn-primary flex items-center gap-2 px-4 py-2 text-sm"><Download className="w-4 h-4" /> Export CSV</button>}
@@ -2719,6 +2925,240 @@ export default function ReportsPage() {
                 )}
               </div>
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Supervisor Monthly Visit Report */}
+      {tab === 'supervisor' && (
+        <div className="space-y-5">
+          {supervisorReportLoading ? (
+            <div className="card p-12 text-center text-slate-400">Loading supervisor monthly visit report...</div>
+          ) : !supervisorReportData || supervisorReportData.supervisors.length === 0 ? (
+            <div className="card p-12 text-center text-slate-400">
+              <ShieldCheck className="w-12 h-12 mx-auto mb-3 opacity-30" />
+              <p className="text-base font-bold text-slate-200">No Supervisors Found</p>
+              <p className="text-xs text-slate-400 mt-1">
+                Add supervisors in the Supervisors section and share the agency check-in URL to start tracking society visits.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Toggle Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-surface-800/80 border border-surface-700 rounded-xl p-3 print:hidden">
+                <p className="text-xs text-slate-300">
+                  Showing monthly society-visit report for{' '}
+                  <span className="font-bold text-slate-100">
+                    {new Date(year, month - 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}
+                  </span>
+                </p>
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showAllMonthDays}
+                    onChange={(e) => setShowAllMonthDays(e.target.checked)}
+                    className="rounded border-slate-600 bg-surface-900 text-brand-500"
+                  />
+                  Show all {supervisorReportData.daysInMonth} days of month (including days with 0 visits)
+                </label>
+              </div>
+
+              {/* Printable Sheet */}
+              <div
+                id="printable-supervisor-report"
+                className="bg-white text-[#0f172a] rounded-2xl shadow-xl border border-[#e2e8f0] p-6 sm:p-8 space-y-6"
+                style={{ fontFamily: 'Inter, sans-serif' }}
+              >
+                {/* Header */}
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b-2 border-[#0f172a] pb-4">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-widest text-[#4f46e5]">
+                      Supervisor Field Inspection Report
+                    </p>
+                    <h2 className="text-xl sm:text-2xl font-black text-[#0f172a]">
+                      Monthly Society Visit Log —{' '}
+                      {new Date(year, month - 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}
+                    </h2>
+                    <p className="text-xs text-[#475569] mt-0.5">
+                      {supervisorReportData.agency?.name
+                        ? `Agency: ${supervisorReportData.agency.name}`
+                        : isSuperAdmin
+                        ? 'All Agencies Overview'
+                        : `Agency: ${user?.agencyName || ''}`}
+                    </p>
+                  </div>
+
+                  <div className="flex gap-3">
+                    <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-4 py-2 text-center">
+                      <p className="text-[10px] font-bold uppercase text-[#1d4ed8]">Supervisors</p>
+                      <p className="text-lg font-black text-[#0f172a]">
+                        {supervisorReportData.supervisors.length}
+                      </p>
+                    </div>
+                    <div className="bg-[#ecfdf5] border border-[#a7f3d0] rounded-xl px-4 py-2 text-center">
+                      <p className="text-[10px] font-bold uppercase text-[#047857]">Total Visits</p>
+                      <p className="text-lg font-black text-[#0f172a]">
+                        {supervisorReportData.supervisors.reduce((acc, s) => acc + s.total_visits, 0)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Per-Supervisor Monthly Visit Breakdown */}
+                <div className="space-y-6">
+                  {supervisorReportData.supervisors.map((sup) => {
+                    const daysList = Array.from({ length: supervisorReportData.daysInMonth }, (_, i) => i + 1).filter(
+                      (d) => showAllMonthDays || (sup.daily_visits?.[d] && sup.daily_visits[d].length > 0)
+                    );
+
+                    return (
+                      <div
+                        key={sup.supervisor_id}
+                        className="border border-[#cbd5e1] rounded-2xl overflow-hidden print-avoid-break"
+                      >
+                        {/* Supervisor Card Header */}
+                        <div className="bg-[#f8fafc] px-5 py-3.5 border-b border-[#e2e8f0] flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-9 h-9 rounded-full bg-[#e0e7ff] text-[#3730a3] flex items-center justify-center font-black text-sm">
+                              {sup.full_name.charAt(0)}
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="font-extrabold text-[#0f172a] text-base">{sup.full_name}</h3>
+                                <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
+                                  {sup.employee_id}
+                                </span>
+                                {isSuperAdmin && sup.agency_name && (
+                                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-[#f3e8ff] text-[#6b21a8] border border-[#e9d5ff]">
+                                    {sup.agency_name}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-[#475569]">{sup.phone || 'No phone'}</p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="px-2.5 py-1 rounded-lg bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0] font-bold">
+                              {sup.total_visits} Visits
+                            </span>
+                            <span className="px-2.5 py-1 rounded-lg bg-[#eff6ff] text-[#1e40af] border border-[#bfdbfe] font-bold">
+                              {sup.unique_days_visited} Active Days
+                            </span>
+                            <span className="px-2.5 py-1 rounded-lg bg-[#faf5ff] text-[#6b21a8] border border-[#e9d5ff] font-bold">
+                              {sup.unique_societies_visited} Societies
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Society Summary Pills */}
+                        {sup.society_summary.length > 0 && (
+                          <div className="px-5 py-2.5 bg-[#ffffff] border-b border-[#f1f5f9] flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-bold text-[#475569] uppercase mr-1">
+                              Societies Covered:
+                            </span>
+                            {sup.society_summary.map((ss) => (
+                              <span
+                                key={ss.society_id}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#f1f5f9] text-[#0f172a] border border-[#cbd5e1]"
+                              >
+                                <Building2 className="w-3 h-3 text-[#4f46e5]" />
+                                {ss.society_name}
+                                <span className="font-mono text-[#4f46e5]">({ss.visit_count})</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Day-by-Day Visits Table */}
+                        <div className="overflow-x-auto">
+                          {daysList.length === 0 ? (
+                            <div className="p-6 text-center text-xs text-[#64748b]">
+                              No society visits recorded for this supervisor in{' '}
+                              {new Date(year, month - 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}.
+                            </div>
+                          ) : (
+                            <table className="w-full text-xs text-left">
+                              <thead className="bg-[#f1f5f9] text-[#334155] font-bold uppercase tracking-wider text-[10px] border-b border-[#e2e8f0]">
+                                <tr>
+                                  <th className="px-4 py-2.5 w-36">Date</th>
+                                  <th className="px-4 py-2.5">Societies Visited (In Order)</th>
+                                  <th className="px-4 py-2.5 w-24 text-center">Visits</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#f1f5f9]">
+                                {daysList.map((day) => {
+                                  const dayVisits = sup.daily_visits?.[day] || [];
+                                  const dateObj = new Date(year, month - 1, day);
+                                  const dateLabel = dateObj.toLocaleDateString('en-IN', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric',
+                                  });
+                                  const weekday = dateObj.toLocaleDateString('en-IN', { weekday: 'short' });
+
+                                  return (
+                                    <tr key={day} className={dayVisits.length > 0 ? 'bg-white' : 'bg-[#f8fafc] opacity-60'}>
+                                      <td className="px-4 py-2.5 font-semibold text-[#0f172a] whitespace-nowrap">
+                                        {dateLabel}{' '}
+                                        <span className="text-[10px] font-bold text-[#64748b] ml-1">({weekday})</span>
+                                      </td>
+                                      <td className="px-4 py-2.5">
+                                        {dayVisits.length === 0 ? (
+                                          <span className="text-[#94a3b8] italic">No visits recorded</span>
+                                        ) : (
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            {dayVisits.map((v, vIdx) => (
+                                              <span
+                                                key={v.visit_id}
+                                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#eff6ff] border border-[#bfdbfe] text-[#1e3a8a] font-bold text-[11px]"
+                                                title={v.notes || undefined}
+                                              >
+                                                <span className="w-4 h-4 rounded-full bg-[#1d4ed8] text-white text-[9px] flex items-center justify-center font-black">
+                                                  {vIdx + 1}
+                                                </span>
+                                                <span>{v.society_name}</span>
+                                                <span className="font-mono text-[10px] text-[#475569] font-semibold">
+                                                  {new Date(v.visit_time).toLocaleTimeString('en-IN', {
+                                                    hour: '2-digit',
+                                                    minute: '2-digit',
+                                                    hour12: true,
+                                                  })}
+                                                </span>
+                                                {v.distance_from_society !== null && (
+                                                  <span className="text-[9px] font-mono text-[#047857] bg-[#ecfdf5] px-1 rounded border border-[#a7f3d0]">
+                                                    {Math.round(v.distance_from_society)}m
+                                                  </span>
+                                                )}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="px-4 py-2.5 text-center">
+                                        <span
+                                          className={`inline-flex items-center justify-center min-w-[26px] px-2 py-0.5 rounded-md font-black text-xs ${
+                                            dayVisits.length > 0
+                                              ? 'bg-[#ecfdf5] text-[#047857] border border-[#a7f3d0]'
+                                              : 'bg-[#f1f5f9] text-[#94a3b8]'
+                                          }`}
+                                        >
+                                          {dayVisits.length}
+                                        </span>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
           )}
         </div>
       )}

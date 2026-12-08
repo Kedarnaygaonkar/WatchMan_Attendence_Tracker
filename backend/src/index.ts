@@ -24,6 +24,8 @@ import scanRoutes from './routes/scan';
 import deliveryRoutes from './routes/delivery';
 import agenciesRoutes from './routes/agencies';
 import expensesRoutes from './routes/expenses';
+import supervisorsRoutes from './routes/supervisors';
+import supervisorScanRoutes from './routes/supervisorScan';
 
 const app = express();
 
@@ -96,6 +98,8 @@ app.use('/api/reports', reportsRoutes);
 app.use('/api/replacements', replacementsRoutes);
 app.use('/api/delivery', deliveryRoutes);
 app.use('/api/expenses', expensesRoutes);
+app.use('/api/supervisors', supervisorsRoutes);
+app.use('/api/supervisor-scan', attendanceLimiter, supervisorScanRoutes);
 
 // ── 404 handler ───────────────────────────────────────────────────────
 app.use((_req, res) => {

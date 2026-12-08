@@ -1,7 +1,7 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import {
   Shield, LayoutDashboard, Building2, Users, Clock, GitBranch,
-  ClipboardList, ArrowLeftRight, BarChart3, LogOut, Menu, X, Bell, QrCode, Bike, WalletCards
+  ClipboardList, ArrowLeftRight, BarChart3, LogOut, Menu, X, Bell, QrCode, Bike, WalletCards, ShieldCheck
 } from 'lucide-react';
 import { useState } from 'react';
 import { useAuthStore } from '../../stores/authStore';
@@ -19,6 +19,7 @@ export default function AgencyLayout() {
     { to: `${basePath}/agencies`, label: 'Agencies', icon: Building2, roles: ['super_admin'] },
     { to: `${basePath}/societies`, label: 'Societies', icon: Building2 },
     { to: `${basePath}/watchmen`, label: 'Watchmen', icon: Users },
+    { to: `${basePath}/supervisors`, label: 'Supervisors', icon: ShieldCheck },
     { to: `${basePath}/shifts`, label: 'Shifts', icon: Clock },
     { to: `${basePath}/gates`, label: 'QR Codes', icon: QrCode, roles: ['super_admin'] },
     { to: `${basePath}/attendance`, label: 'Attendance Logs', icon: ClipboardList },

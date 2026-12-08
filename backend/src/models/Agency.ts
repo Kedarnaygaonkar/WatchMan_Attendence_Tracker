@@ -10,6 +10,7 @@ export interface IAgency extends Document {
   banner_url?: string;
   footer_url?: string;
   background_url?: string;
+  supervisor_token?: string;
   status: 'active' | 'inactive' | 'suspended';
   createdAt: Date;
   updatedAt: Date;
@@ -25,6 +26,7 @@ const agencySchema = new Schema<IAgency>(
     banner_url: { type: String },
     footer_url: { type: String },
     background_url: { type: String },
+    supervisor_token: { type: String, index: true },
     status: {
       type: String,
       enum: ['active', 'inactive', 'suspended'],
