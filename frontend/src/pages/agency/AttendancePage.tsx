@@ -418,7 +418,14 @@ export default function AttendancePage() {
                       <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       {r.society_name}
                     </p>
-                    <p className="text-xs text-slate-400">{r.shift_name}</p>
+                    <p className="text-xs text-slate-400 flex items-center gap-1.5 flex-wrap">
+                      <span>{r.shift_name}</span>
+                      {(r as any).has_overtime && (r as any).overtime_hours > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold text-[10px]">
+                          +{(r as any).overtime_hours}h OT
+                        </span>
+                      )}
+                    </p>
                   </div>
                 </td>
                 <td className="text-slate-300 text-sm whitespace-nowrap">

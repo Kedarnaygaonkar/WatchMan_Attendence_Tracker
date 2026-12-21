@@ -39,6 +39,10 @@ export interface IAttendance extends Document {
   selected_gate?: string;
   /** Wing selected by the watchman during scan (e.g. "A Wing") */
   selected_wing?: string;
+  /** Whether the watchman logged overtime for this duty */
+  has_overtime?: boolean;
+  /** Overtime hours logged by the watchman */
+  overtime_hours?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -86,6 +90,8 @@ const attendanceSchema = new Schema<IAttendance>(
     face_match_score: { type: Number, default: null },
     selected_gate: { type: String },
     selected_wing: { type: String },
+    has_overtime: { type: Boolean, default: false },
+    overtime_hours: { type: Number, default: 0, min: 0 },
   },
   { timestamps: true }
 );

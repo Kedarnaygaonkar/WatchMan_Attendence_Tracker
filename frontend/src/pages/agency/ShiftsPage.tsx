@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Edit2, Clock, X, Sun, Moon, Trash2, Zap } from 'lucide-react';
+import { Plus, Edit2, Clock, X, Sun, Moon, Trash2 } from 'lucide-react';
 import api from '../../api/client';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../stores/authStore';
@@ -14,8 +14,6 @@ interface Shift {
   duration_hours?: number;
   is_overnight: boolean;
   late_threshold_minutes: number;
-  allow_overtime?: boolean;
-  overtime_hours?: number;
   is_active: boolean;
   active_assignments: number;
   agency_id?: string;
@@ -23,10 +21,9 @@ interface Shift {
 
 interface ShiftForm {
   name: string;
-  shiftType: 'day' | 'night' | 'overtime';
+  shiftType: 'day' | 'night';
   startTime: string;
   endTime: string;
-  durationHours: number;
   isOvernight: boolean;
   lateThresholdMinutes: number;
   isActive: boolean;
@@ -38,7 +35,6 @@ const defaultForm: ShiftForm = {
   shiftType: 'day',
   startTime: '08:00',
   endTime: '20:00',
-  durationHours: 3,
   isOvernight: false,
   lateThresholdMinutes: 15,
   isActive: true,
@@ -67,7 +63,7 @@ function calculateShiftDuration(start: string, end: string, isOvernight: boolean
 
 export default function ShiftsPage() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'all' | 'day' | 'night' | 'overtime'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'day' | 'night'>('all');
   const [showModal, setShowModal] = useState(false);
   const [editShift, setEditShift] = useState<Shift | null>(null);
   const [form, setForm] = useState<ShiftForm>(defaultForm);
@@ -94,41 +90,37 @@ export default function ShiftsPage() {
     },
   });
 
-  const getShiftCategory = (s: Shift): 'day' | 'night' | 'overtime' => {
-    if (s.shift_type === 'overtime' || s.name.toLowerCase().includes('overtime') || (!s.start_time && !s.end_time)) {
-      return 'overtime';
-    }
+  const regularShifts = data?.filter(
+    s => s.shift_type !== 'overtime' && !s.name.toLowerCase().includes('overtime') && (s.start_time || s.end_time)
+  ) || [];
+
+  const getShiftCategory = (s: Shift): 'day' | 'night' => {
     if (s.shift_type === 'night' || s.is_overnight || s.name.toLowerCase().includes('night')) {
       return 'night';
     }
     return 'day';
   };
 
-  const dayShifts = data?.filter(s => getShiftCategory(s) === 'day') || [];
-  const nightShifts = data?.filter(s => getShiftCategory(s) === 'night') || [];
-  const overtimeShifts = data?.filter(s => getShiftCategory(s) === 'overtime') || [];
+  const dayShifts = regularShifts.filter(s => getShiftCategory(s) === 'day');
+  const nightShifts = regularShifts.filter(s => getShiftCategory(s) === 'night');
 
   const filteredShifts = activeTab === 'all'
-    ? data
+    ? regularShifts
     : activeTab === 'day'
     ? dayShifts
-    : activeTab === 'night'
-    ? nightShifts
-    : overtimeShifts;
+    : nightShifts;
 
   const mutation = useMutation({
     mutationFn: (payload: ShiftForm) => {
-      const isOvertime = payload.shiftType === 'overtime';
       const body: any = {
         name: payload.name,
         shiftType: payload.shiftType,
-        startTime: isOvertime ? '' : payload.startTime,
-        endTime: isOvertime ? '' : payload.endTime,
-        durationHours: isOvertime ? payload.durationHours : undefined,
-        isOvernight: isOvertime ? false : payload.isOvernight,
-        lateThresholdMinutes: isOvertime ? 0 : payload.lateThresholdMinutes,
-        allowOvertime: isOvertime,
-        overtimeHours: isOvertime ? payload.durationHours : 0,
+        startTime: payload.startTime,
+        endTime: payload.endTime,
+        isOvernight: payload.isOvernight,
+        lateThresholdMinutes: payload.lateThresholdMinutes,
+        allowOvertime: false,
+        overtimeHours: 0,
         isActive: payload.isActive,
         agencyId: payload.agencyId || undefined,
       };
@@ -159,13 +151,11 @@ export default function ShiftsPage() {
 
   function openEdit(s: Shift & { agency_id?: string }) {
     const cat = getShiftCategory(s);
-    const dur = s.duration_hours || s.overtime_hours || 3;
     setForm({
       name: s.name,
       shiftType: cat,
-      startTime: s.start_time?.slice(0, 5) || (cat === 'overtime' ? '' : '08:00'),
-      endTime: s.end_time?.slice(0, 5) || (cat === 'overtime' ? '' : '20:00'),
-      durationHours: dur,
+      startTime: s.start_time?.slice(0, 5) || '08:00',
+      endTime: s.end_time?.slice(0, 5) || '20:00',
       isOvernight: s.is_overnight || cat === 'night',
       lateThresholdMinutes: s.late_threshold_minutes || 15,
       isActive: s.is_active,
@@ -178,13 +168,12 @@ export default function ShiftsPage() {
   function openAddModal() {
     const tabType = activeTab === 'all' ? 'day' : activeTab;
     setForm({
-      name: tabType === 'overtime' ? 'Overtime (3hr)' : tabType === 'night' ? 'Night Shift' : 'Day Shift',
+      name: tabType === 'night' ? 'Night Shift' : 'Day Shift',
       shiftType: tabType,
-      startTime: tabType === 'overtime' ? '' : tabType === 'night' ? '20:00' : '08:00',
-      endTime: tabType === 'overtime' ? '' : tabType === 'night' ? '08:00' : '20:00',
-      durationHours: 3,
+      startTime: tabType === 'night' ? '20:00' : '08:00',
+      endTime: tabType === 'night' ? '08:00' : '20:00',
       isOvernight: tabType === 'night',
-      lateThresholdMinutes: tabType === 'overtime' ? 0 : 15,
+      lateThresholdMinutes: 15,
       isActive: true,
       agencyId: agencyFilter || '',
     });
@@ -203,7 +192,7 @@ export default function ShiftsPage() {
       <div className="section-header flex flex-wrap gap-3 justify-between items-center">
         <div>
           <h1 className="section-title">Shift Management</h1>
-          <p className="text-slate-500 text-sm">Configure standard work shifts and fixed overtime options for guards</p>
+          <p className="text-slate-500 text-sm">Configure standard Day and Night work shifts (guards log overtime during scan)</p>
         </div>
         <div className="flex gap-3">
           {user?.role === 'super_admin' && (
@@ -214,12 +203,12 @@ export default function ShiftsPage() {
           )}
           <button onClick={openAddModal} className="btn-primary px-4 py-2.5 text-sm flex items-center gap-2">
             <Plus className="w-4 h-4" />
-            {activeTab === 'overtime' ? 'Add Overtime (e.g. 3hr)' : 'Add Shift'}
+            Add Shift
           </button>
         </div>
       </div>
 
-      {/* 3 Categories / Tabs: Day, Night, Overtime */}
+      {/* 2 Categories / Tabs: Day, Night */}
       <div className="flex border-b border-surface-700 gap-1 pb-1 overflow-x-auto">
         <button
           onClick={() => setActiveTab('all')}
@@ -231,7 +220,7 @@ export default function ShiftsPage() {
         >
           <span>All Shifts</span>
           <span className="text-xs px-2 py-0.5 rounded-full bg-surface-700 text-slate-300">
-            {data?.length || 0}
+            {regularShifts.length}
           </span>
         </button>
 
@@ -264,21 +253,6 @@ export default function ShiftsPage() {
             {nightShifts.length}
           </span>
         </button>
-
-        <button
-          onClick={() => setActiveTab('overtime')}
-          className={`px-4 py-2 text-sm font-semibold rounded-lg flex items-center gap-2 transition-all ${
-            activeTab === 'overtime'
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-              : 'text-slate-400 hover:text-slate-200 hover:bg-surface-800'
-          }`}
-        >
-          <Zap className="w-4 h-4 text-emerald-400" />
-          <span>Overtime (Hours only)</span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">
-            {overtimeShifts.length}
-          </span>
-        </button>
       </div>
 
       {isLoading ? (
@@ -288,44 +262,32 @@ export default function ShiftsPage() {
       ) : filteredShifts?.length === 0 ? (
         <div className="card p-10 text-center space-y-3">
           <div className="w-12 h-12 mx-auto rounded-2xl bg-surface-700/50 flex items-center justify-center text-slate-400">
-            {activeTab === 'overtime' ? <Zap className="w-6 h-6 text-emerald-400" /> : <Clock className="w-6 h-6" />}
+            <Clock className="w-6 h-6" />
           </div>
-          <p className="font-semibold text-slate-200">
-            {activeTab === 'overtime' ? 'No Overtime shifts found' : 'No shifts found in this category'}
-          </p>
+          <p className="font-semibold text-slate-200">No shifts found in this category</p>
           <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            {activeTab === 'overtime'
-              ? 'Add an overtime shift (e.g. Overtime 3hr) so guards can log fixed overtime duty hours.'
-              : 'Create a new shift to assign guards and manage attendance schedules.'}
+            Create a new shift to assign guards and manage attendance schedules.
           </p>
           <button onClick={openAddModal} className="btn-primary px-4 py-2 text-sm inline-flex items-center gap-2">
             <Plus className="w-4 h-4" />
-            {activeTab === 'overtime' ? 'Create Overtime (3hr)' : 'Create Shift'}
+            Create Shift
           </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredShifts?.map(s => {
-            const category = getShiftCategory(s);
-            const isOvertime = category === 'overtime';
-            const duration = isOvertime
-              ? (s.duration_hours || s.overtime_hours || 3)
-              : calculateShiftDuration(s.start_time, s.end_time, s.is_overnight);
+            const duration = calculateShiftDuration(s.start_time, s.end_time, s.is_overnight);
 
             return (
               <div key={s.id} className="card p-5 space-y-3.5 hover:border-brand-500/30 transition-all shadow-sm">
                 <div className="flex items-start justify-between">
                   <div className="flex items-center gap-3">
                     <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-                      isOvertime
-                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                        : s.is_overnight
+                      s.is_overnight
                         ? 'bg-indigo-500/20 text-indigo-300'
                         : 'bg-warning-500/20 text-warning-400'
                     }`}>
-                      {isOvertime ? (
-                        <Zap className="w-5 h-5 text-emerald-400" />
-                      ) : s.is_overnight ? (
+                      {s.is_overnight ? (
                         <Moon className="w-5 h-5 text-indigo-300" />
                       ) : (
                         <Sun className="w-5 h-5 text-warning-400" />
@@ -334,21 +296,13 @@ export default function ShiftsPage() {
                     <div>
                       <p className="font-bold text-slate-100">{s.name}</p>
                       <div className="flex items-center gap-2 mt-0.5">
-                        {isOvertime ? (
-                          <span className="text-xs text-emerald-400 flex items-center gap-1 font-semibold">
-                            <Zap className="w-3 h-3" /> Overtime Option
-                          </span>
-                        ) : s.is_overnight ? (
+                        {s.is_overnight ? (
                           <span className="text-xs text-indigo-400 flex items-center gap-1 font-medium">Night Shift</span>
                         ) : (
                           <span className="text-xs text-amber-400/90 flex items-center gap-1 font-medium">Day Shift</span>
                         )}
-                        {!isOvertime && (
-                          <>
-                            <span className="text-xs text-slate-600">•</span>
-                            <span className="text-xs text-slate-400">{duration} hrs</span>
-                          </>
-                        )}
+                        <span className="text-xs text-slate-600">•</span>
+                        <span className="text-xs text-slate-400">{duration} hrs</span>
                       </div>
                     </div>
                   </div>
@@ -357,26 +311,13 @@ export default function ShiftsPage() {
                   </button>
                 </div>
 
-                {/* Overtime vs Regular Time Display */}
-                {isOvertime ? (
-                  <div className="p-3 rounded-xl bg-emerald-950/20 border border-emerald-500/20 space-y-1">
-                    <div className="flex items-center gap-2 text-xl font-black text-emerald-400">
-                      <Clock className="w-5 h-5 text-emerald-400" />
-                      <span>{duration} Hours Duty</span>
-                    </div>
-                    <p className="text-xs text-slate-400">
-                      Fixed {duration}-hour overtime block • No start or end time
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 text-lg font-black text-slate-100">
-                    <Clock className="w-5 h-5 text-brand-400" />
-                    {formatTime(s.start_time)} — {formatTime(s.end_time)}
-                  </div>
-                )}
+                <div className="flex items-center gap-2 text-lg font-black text-slate-100">
+                  <Clock className="w-5 h-5 text-brand-400" />
+                  {formatTime(s.start_time)} — {formatTime(s.end_time)}
+                </div>
 
                 <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-surface-700">
-                  <span>{isOvertime ? 'No fixed punch window' : `Late after ${s.late_threshold_minutes}min`}</span>
+                  <span>{`Late after ${s.late_threshold_minutes}min`}</span>
                   <span className={`badge ${s.is_active ? 'badge-present' : 'badge-absent'}`}>{s.is_active ? 'Active' : 'Inactive'}</span>
                 </div>
               </div>
@@ -390,25 +331,23 @@ export default function ShiftsPage() {
           <div className="card w-full max-w-md my-8">
             <div className="flex items-center justify-between p-5 border-b border-surface-700">
               <h2 className="font-bold text-slate-100">
-                {editShift
-                  ? `Edit ${form.shiftType === 'overtime' ? 'Overtime Option' : 'Shift'}`
-                  : `Add ${form.shiftType === 'overtime' ? 'Overtime Option' : 'Shift'}`}
+                {editShift ? 'Edit Shift' : 'Add Shift'}
               </h2>
               <button onClick={closeModal} className="p-1.5 rounded-lg hover:bg-surface-700 text-slate-400"><X className="w-5 h-5" /></button>
             </div>
             <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
               
-              {/* Shift Type 3-Tab Selector */}
+              {/* Shift Type 2-Tab Selector */}
               <div>
                 <label className="label text-xs font-semibold text-slate-300 mb-2 block">Shift Type *</label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setForm(f => ({
                         ...f,
                         shiftType: 'day',
-                        name: f.shiftType === 'overtime' || !f.name ? 'Day Shift' : f.name,
+                        name: !f.name ? 'Day Shift' : f.name,
                         isOvernight: false,
                         startTime: f.startTime || '08:00',
                         endTime: f.endTime || '20:00',
@@ -431,7 +370,7 @@ export default function ShiftsPage() {
                       setForm(f => ({
                         ...f,
                         shiftType: 'night',
-                        name: f.shiftType === 'overtime' || !f.name ? 'Night Shift' : f.name,
+                        name: !f.name ? 'Night Shift' : f.name,
                         isOvernight: true,
                         startTime: f.startTime || '20:00',
                         endTime: f.endTime || '08:00',
@@ -447,116 +386,11 @@ export default function ShiftsPage() {
                     <span className="text-xs">Night Shift</span>
                     <span className="text-[10px] text-slate-400">Start – End</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const hours = form.durationHours || 3;
-                      setForm(f => ({
-                        ...f,
-                        shiftType: 'overtime',
-                        durationHours: hours,
-                        name: `Overtime (${hours}hr)`,
-                        startTime: '',
-                        endTime: '',
-                        isOvernight: false,
-                      }));
-                    }}
-                    className={`p-2.5 rounded-xl border text-center transition-all flex flex-col items-center gap-1 ${
-                      form.shiftType === 'overtime'
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200 font-bold'
-                        : 'border-surface-700 bg-surface-800/40 text-slate-400 hover:border-surface-600'
-                    }`}
-                  >
-                    <Zap className="w-4 h-4 text-emerald-400" />
-                    <span className="text-xs">Overtime</span>
-                    <span className="text-[10px] text-emerald-400 font-medium">Hours only</span>
-                  </button>
                 </div>
               </div>
 
-              {/* OVERTIME FORM: ONLY HOURS (NO START/END TIME) */}
-              {form.shiftType === 'overtime' ? (
-                <div className="space-y-4 pt-1">
-                  <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-950/20 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <label className="label text-xs font-bold text-emerald-300">Set Overtime Hours *</label>
-                      <span className="text-xs font-extrabold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400">
-                        {form.durationHours} Hours Duty
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-3">
-                      <input
-                        className="input text-center text-lg font-black text-emerald-400 w-28 bg-surface-900 border-emerald-500/40"
-                        type="number"
-                        min={1}
-                        max={24}
-                        step={1}
-                        value={form.durationHours}
-                        onChange={e => {
-                          const val = parseInt(e.target.value) || 0;
-                          setForm(f => ({
-                            ...f,
-                            durationHours: val,
-                            name: `Overtime (${val}hr)`,
-                          }));
-                        }}
-                        placeholder="3"
-                      />
-                      <span className="text-sm font-semibold text-slate-300">Hours</span>
-
-                      {/* Quick preset chips */}
-                      <div className="flex flex-wrap gap-1.5 ml-auto">
-                        {[1, 2, 3, 4, 6, 8].map(h => (
-                          <button
-                            key={h}
-                            type="button"
-                            onClick={() => {
-                              setForm(f => ({
-                                ...f,
-                                durationHours: h,
-                                name: `Overtime (${h}hr)`,
-                              }));
-                            }}
-                            className={`px-2 py-1 text-xs rounded-lg font-bold transition-all ${
-                              form.durationHours === h
-                                ? 'bg-emerald-500 text-slate-950 shadow-sm'
-                                : 'bg-surface-700 hover:bg-surface-600 text-slate-300'
-                            }`}
-                          >
-                            {h}hr
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="form-group">
-                    <label className="label">Shift Name *</label>
-                    <input
-                      className="input"
-                      value={form.name}
-                      onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
-                      placeholder="e.g. Overtime (3hr)"
-                    />
-                    <p className="text-xs text-slate-400 mt-1">
-                      Auto-generated name based on hours (e.g. Overtime (3hr)). You can rename it if needed.
-                    </p>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-surface-700/40 border border-surface-700 text-xs text-slate-300 space-y-1">
-                    <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-                      <Zap className="w-3.5 h-3.5 text-emerald-400" /> No Start or End Time Required
-                    </div>
-                    <p className="text-slate-400">
-                      Guards assigned to this overtime option will be credited for {form.durationHours} hours of extra duty without fixed shift boundary constraints.
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                /* REGULAR DAY OR NIGHT SHIFT FORM (START TIME & END TIME) */
-                <div className="space-y-4 pt-1">
+              {/* REGULAR DAY OR NIGHT SHIFT FORM (START TIME & END TIME) */}
+              <div className="space-y-4 pt-1">
                   <div className="form-group">
                     <label className="label">Shift Name *</label>
                     <input
@@ -610,7 +444,6 @@ export default function ShiftsPage() {
                     />
                   </div>
                 </div>
-              )}
 
               {user?.role === 'super_admin' && (
                 <div className="form-group">
