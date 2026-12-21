@@ -1,12 +1,15 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { config } from '../config';
 import { asyncHandler } from '../middleware/errorHandler';
 import { authenticate } from '../middleware/auth';
 import { JwtPayload } from '../types';
-import { User, Agency, Watchman } from '../models';
+import { User, Agency, Watchman, PasswordResetOtp } from '../models';
+import { sendPasswordResetOtpEmail } from '../utils/mailer';
 
 const router = Router();
 
@@ -223,6 +226,227 @@ router.get(
           status: watchmanProfile.status,
         } : null,
       },
+    });
+  })
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FORGOT PASSWORD + OTP VERIFICATION (Admin & Super Admin)
+// ─────────────────────────────────────────────────────────────────────────────
+const forgotPasswordSchema = z.object({
+  email: z.string().email('Please enter a valid email address'),
+});
+
+const verifyOtpSchema = z.object({
+  email: z.string().email('Valid email is required'),
+  otp: z.string().regex(/^\d{6}$/, 'OTP must be a 6-digit code'),
+});
+
+const resetPasswordSchema = z.object({
+  email: z.string().email('Valid email is required'),
+  resetToken: z.string().min(1, 'Reset token is required'),
+  newPassword: z.string().min(6, 'Password must be at least 6 characters'),
+});
+
+/**
+ * POST /api/auth/forgot-password
+ * Generates a 6-digit OTP for an active agency_admin or super_admin and emails it.
+ */
+router.post(
+  '/forgot-password',
+  asyncHandler(async (req: Request, res: Response) => {
+    const parse = forgotPasswordSchema.safeParse(req.body);
+    if (!parse.success) {
+      res.status(400).json({
+        success: false,
+        message: parse.error.flatten().fieldErrors.email?.[0] || 'Invalid email address',
+      });
+      return;
+    }
+
+    const email = parse.data.email.toLowerCase().trim();
+    const user = await User.findOne({
+      email,
+      role: { $in: ['agency_admin', 'super_admin'] },
+    }).exec();
+
+    if (!user) {
+      res.status(404).json({
+        success: false,
+        message: 'No admin account found with this email address.',
+      });
+      return;
+    }
+
+    if (!user.is_active) {
+      res.status(403).json({
+        success: false,
+        message: 'This admin account is inactive. Please contact Super Admin.',
+      });
+      return;
+    }
+
+    // Generate 6-digit OTP
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = await bcrypt.hash(otp, 8);
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+    // Invalidate any previous OTPs for this user
+    await PasswordResetOtp.deleteMany({ user_id: user._id });
+
+    await PasswordResetOtp.create({
+      user_id: user._id,
+      email,
+      otp_hash: otpHash,
+      attempts: 0,
+      verified: false,
+      expires_at: expiresAt,
+    });
+
+    let sentViaEmail = false;
+    try {
+      const mailResult = await sendPasswordResetOtpEmail(email, user.name, otp);
+      sentViaEmail = mailResult.sentViaEmail;
+    } catch (err) {
+      console.error('Failed to send OTP email:', err);
+      res.status(500).json({
+        success: false,
+        message: 'Failed to send OTP email. Please verify SMTP settings or try again.',
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      message: sentViaEmail
+        ? `A 6-digit OTP has been sent to ${email}.`
+        : `OTP generated for ${email}. (SMTP not configured — use the preview OTP below.)`,
+      data: {
+        delivery: sentViaEmail ? 'email' : 'preview',
+        ...(sentViaEmail ? {} : { previewOtp: otp }),
+        expiresInMinutes: 10,
+      },
+    });
+  })
+);
+
+/**
+ * POST /api/auth/verify-reset-otp
+ * Verifies the 6-digit OTP and issues a short-lived resetToken.
+ */
+router.post(
+  '/verify-reset-otp',
+  asyncHandler(async (req: Request, res: Response) => {
+    const parse = verifyOtpSchema.safeParse(req.body);
+    if (!parse.success) {
+      res.status(400).json({
+        success: false,
+        message: parse.error.flatten().fieldErrors.otp?.[0] || 'Please enter a valid 6-digit OTP',
+      });
+      return;
+    }
+
+    const email = parse.data.email.toLowerCase().trim();
+    const { otp } = parse.data;
+
+    const record = await PasswordResetOtp.findOne({
+      email,
+      expires_at: { $gt: new Date() },
+    })
+      .sort({ createdAt: -1 })
+      .exec();
+
+    if (!record) {
+      res.status(400).json({
+        success: false,
+        message: 'OTP expired or not found. Please request a new OTP.',
+      });
+      return;
+    }
+
+    if (record.attempts >= 5) {
+      await PasswordResetOtp.deleteOne({ _id: record._id });
+      res.status(429).json({
+        success: false,
+        message: 'Too many invalid OTP attempts. Please request a new OTP.',
+      });
+      return;
+    }
+
+    const isMatch = await bcrypt.compare(otp, record.otp_hash);
+    if (!isMatch) {
+      record.attempts += 1;
+      await record.save();
+      const remaining = Math.max(0, 5 - record.attempts);
+      res.status(400).json({
+        success: false,
+        message: `Invalid OTP. ${remaining} attempt(s) remaining.`,
+      });
+      return;
+    }
+
+    const resetToken = uuidv4();
+    record.verified = true;
+    record.reset_token = resetToken;
+    await record.save();
+
+    res.json({
+      success: true,
+      message: 'OTP verified successfully.',
+      data: { resetToken },
+    });
+  })
+);
+
+/**
+ * POST /api/auth/reset-password
+ * Resets the admin's password after OTP verification.
+ */
+router.post(
+  '/reset-password',
+  asyncHandler(async (req: Request, res: Response) => {
+    const parse = resetPasswordSchema.safeParse(req.body);
+    if (!parse.success) {
+      const errs = parse.error.flatten().fieldErrors;
+      res.status(400).json({
+        success: false,
+        message: errs.newPassword?.[0] || errs.email?.[0] || 'Invalid reset request',
+      });
+      return;
+    }
+
+    const email = parse.data.email.toLowerCase().trim();
+    const { resetToken, newPassword } = parse.data;
+
+    const record = await PasswordResetOtp.findOne({
+      email,
+      reset_token: resetToken,
+      verified: true,
+      expires_at: { $gt: new Date() },
+    }).exec();
+
+    if (!record) {
+      res.status(400).json({
+        success: false,
+        message: 'Reset session expired or invalid. Please verify OTP again.',
+      });
+      return;
+    }
+
+    const user = await User.findById(record.user_id).exec();
+    if (!user || !user.is_active) {
+      res.status(404).json({ success: false, message: 'Admin account not found or inactive.' });
+      return;
+    }
+
+    user.password_hash = await bcrypt.hash(newPassword, 10);
+    await user.save();
+
+    await PasswordResetOtp.deleteMany({ user_id: user._id });
+
+    res.json({
+      success: true,
+      message: 'Password reset successfully! You can now sign in with your new password.',
     });
   })
 );

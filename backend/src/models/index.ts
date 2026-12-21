@@ -14,3 +14,4 @@ export { Expense } from './Expense';
 export { SalaryHold } from './SalaryHold';
 export { Supervisor } from './Supervisor';
 export { SupervisorVisit } from './SupervisorVisit';
+export { PasswordResetOtp } from './PasswordResetOtp';
