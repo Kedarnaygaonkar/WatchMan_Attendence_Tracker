@@ -89,6 +89,17 @@ interface SocietyWingBillData {
     year: number;
     month: number;
     daysInMonth: number;
+    wingBreakdown?: Array<{
+      wing: string;
+      label: string;
+      quantity: number;
+      ratePerMonth: number;
+      perDayRate: number;
+      perHrRate: number;
+      otHours: number;
+      totalDays: number;
+      totalAmount: number;
+    }>;
   };
 }
 
@@ -493,7 +504,39 @@ export default function ReportsPage() {
     ? Math.round((effectiveRatePerMonth / currentDaysInMonth) * 100) / 100
     : 766.67;
 
-  const effectiveTotalAmount = Math.round((effectiveTotalDays * effectivePerDayRate) * 100) / 100;
+  const hasWingBreakdown =
+    selectedWing === 'all' &&
+    invoiceQuantityOverride === '' &&
+    invoiceTotalDaysOverride === '' &&
+    Boolean(billDataResponse?.invoice?.wingBreakdown?.length);
+
+  const invoiceLineItems = hasWingBreakdown
+    ? billDataResponse!.invoice.wingBreakdown!.map((wb) => ({
+        particulars: `${invoiceParticulars} — ${wb.label}`,
+        quantity: wb.quantity,
+        ratePerMonth: effectiveRatePerMonth,
+        perDayRate: effectivePerDayRate,
+        perHrRate: wb.perHrRate || 0,
+        otHours: wb.otHours || 0,
+        totalDays: wb.totalDays,
+        totalAmount: Math.round(wb.totalDays * effectivePerDayRate * 100) / 100,
+      }))
+    : [
+        {
+          particulars: invoiceParticulars,
+          quantity: effectiveQuantity,
+          ratePerMonth: effectiveRatePerMonth,
+          perDayRate: effectivePerDayRate,
+          perHrRate: 0,
+          otHours: Number(invoiceOtHours || billDataResponse?.invoice?.otHours || 0),
+          totalDays: effectiveTotalDays,
+          totalAmount: Math.round(effectiveTotalDays * effectivePerDayRate * 100) / 100,
+        },
+      ];
+
+  const effectiveTotalAmount = hasWingBreakdown
+    ? Math.round(invoiceLineItems.reduce((sum, r) => sum + r.totalAmount, 0) * 100) / 100
+    : Math.round((effectiveTotalDays * effectivePerDayRate) * 100) / 100;
   const effectiveSubTotalA = effectiveTotalAmount;
   const effectiveSubTotalB = effectiveTotalAmount;
   const effectiveRoundedTotal = Math.round(effectiveTotalAmount);
@@ -669,32 +712,30 @@ export default function ReportsPage() {
       'Agency PAN',
     ];
 
-    const rows = [
-      [
-        effectiveInvoiceNo,
-        effectiveInvoiceDate,
-        effectiveAgencyName,
-        billDataResponse.society?.name || 'Society',
-        effectiveSiteName,
-        serviceMonthText,
-        invoiceParticulars,
-        effectiveQuantity,
-        effectiveRatePerMonth.toFixed(2),
-        effectivePerDayRate.toFixed(2),
-        effectiveTotalDays,
-        effectiveSubTotalA.toFixed(2),
-        effectiveSubTotalB.toFixed(2),
-        effectiveRoundOff.toFixed(2),
-        effectiveRoundedTotal.toFixed(2),
-        effectiveAmountInWords,
-        effectiveBankName,
-        effectiveAccountName,
-        effectiveAccountNo,
-        effectiveIfscCode,
-        effectiveBranchName,
-        effectiveAgencyPan,
-      ],
-    ];
+    const rows = invoiceLineItems.map((item) => [
+      effectiveInvoiceNo,
+      effectiveInvoiceDate,
+      effectiveAgencyName,
+      billDataResponse.society?.name || 'Society',
+      effectiveSiteName,
+      serviceMonthText,
+      item.particulars,
+      item.quantity,
+      item.ratePerMonth.toFixed(2),
+      item.perDayRate.toFixed(2),
+      item.totalDays,
+      effectiveSubTotalA.toFixed(2),
+      effectiveSubTotalB.toFixed(2),
+      effectiveRoundOff.toFixed(2),
+      effectiveRoundedTotal.toFixed(2),
+      effectiveAmountInWords,
+      effectiveBankName,
+      effectiveAccountName,
+      effectiveAccountNo,
+      effectiveIfscCode,
+      effectiveBranchName,
+      effectiveAgencyPan,
+    ]);
 
     downloadCSV([headers, ...rows], `tax-invoice-${effectiveSiteName.replace(/[^a-zA-Z0-9]/g, '_')}-${year}-${month}.csv`);
   }
@@ -2430,18 +2471,20 @@ export default function ReportsPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {/* Main Row */}
-                          <tr className="border-b border-black/40 text-black">
-                            <td className="py-2.5 px-1 border-r border-black text-center font-medium">1</td>
-                            <td className="py-2.5 px-2 border-r border-black font-semibold">{invoiceParticulars}</td>
-                            <td className="py-2.5 px-1 border-r border-black text-center font-medium">{effectiveQuantity}</td>
-                            <td className="py-2.5 px-1.5 border-r border-black text-right font-mono">{effectiveRatePerMonth.toFixed(2)}</td>
-                            <td className="py-2.5 px-1.5 border-r border-black text-right font-mono">{effectivePerDayRate.toFixed(2)}</td>
-                            <td className="py-2.5 px-1 border-r border-black text-center font-mono">0</td>
-                            <td className="py-2.5 px-1 border-r border-black text-center font-mono">{invoiceOtHours || 0}</td>
-                            <td className="py-2.5 px-1.5 border-r border-black text-center font-semibold font-mono">{effectiveTotalDays}</td>
-                            <td className="py-2.5 px-2 text-right font-bold font-mono">{effectiveTotalAmount.toFixed(2)}</td>
-                          </tr>
+                          {/* Line Item Rows (Per Wing in Main Bill, or Single Selected Wing) */}
+                          {invoiceLineItems.map((item, idx) => (
+                            <tr key={idx} className="border-b border-black/40 text-black">
+                              <td className="py-2.5 px-1 border-r border-black text-center font-medium">{idx + 1}</td>
+                              <td className="py-2.5 px-2 border-r border-black font-semibold">{item.particulars}</td>
+                              <td className="py-2.5 px-1 border-r border-black text-center font-medium">{item.quantity}</td>
+                              <td className="py-2.5 px-1.5 border-r border-black text-right font-mono">{item.ratePerMonth.toFixed(2)}</td>
+                              <td className="py-2.5 px-1.5 border-r border-black text-right font-mono">{item.perDayRate.toFixed(2)}</td>
+                              <td className="py-2.5 px-1 border-r border-black text-center font-mono">{item.perHrRate}</td>
+                              <td className="py-2.5 px-1 border-r border-black text-center font-mono">{item.otHours}</td>
+                              <td className="py-2.5 px-1.5 border-r border-black text-center font-semibold font-mono">{item.totalDays}</td>
+                              <td className="py-2.5 px-2 text-right font-bold font-mono">{item.totalAmount.toFixed(2)}</td>
+                            </tr>
+                          ))}
 
                           {/* Decorative Spacer row */}
                           <tr className="h-6 border-b border-black/20 text-transparent select-none">

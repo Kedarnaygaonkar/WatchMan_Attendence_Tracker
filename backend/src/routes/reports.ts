@@ -794,6 +794,104 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
   const subTotalB = totalAmount;
   const roundedTotal = Math.round(totalAmount);
   const roundOff = Math.round((roundedTotal - totalAmount) * 100) / 100;
+  const totalOtHours = attendances.reduce((acc, att) => acc + Number((att as any).overtime_hours || 0), 0);
+
+  // Build wing-wise breakdown for the main society bill (when wing === 'all')
+  interface WingBillItem {
+    wing: string;
+    label: string;
+    quantity: number;
+    ratePerMonth: number;
+    perDayRate: number;
+    perHrRate: number;
+    otHours: number;
+    totalDays: number;
+    totalAmount: number;
+  }
+
+  let wingBreakdown: WingBillItem[] = [];
+  if (!wing || wing.toLowerCase() === 'all') {
+    const configuredWings: string[] = Array.isArray(society.wings) ? society.wings : [];
+    const seenNormalized = new Set<string>(configuredWings.map((w) => w.replace(/wing/i, '').trim().toLowerCase()));
+
+    // Include any wing present in attendances that isn't in configuredWings
+    const allWingsList: string[] = [...configuredWings];
+    for (const att of attendances) {
+      const rawW = (att as any).selected_wing ? String((att as any).selected_wing).trim() : '';
+      if (rawW) {
+        const norm = rawW.replace(/wing/i, '').trim().toLowerCase();
+        if (!seenNormalized.has(norm)) {
+          seenNormalized.add(norm);
+          allWingsList.push(rawW);
+        }
+      }
+    }
+
+    const matchedIds = new Set<string>();
+
+    for (const wName of allWingsList) {
+      const cleanW = wName.replace(/wing/i, '').trim();
+      const wingLabel = wName.toLowerCase().includes('wing') ? wName : `${wName} Wing`;
+      const wAtts = attendances.filter((att) => {
+        const raw = (att as any).selected_wing ? String((att as any).selected_wing).trim() : '';
+        if (!raw) return false;
+        const rawClean = raw.replace(/wing/i, '').trim().toLowerCase();
+        const match = rawClean === cleanW.toLowerCase() || raw.toLowerCase() === wName.toLowerCase();
+        if (match) matchedIds.add(att._id.toString());
+        return match;
+      });
+
+      const wGuards = new Set<string>();
+      let wOt = 0;
+      for (const att of wAtts) {
+        if (att.watchman_id) wGuards.add(att.watchman_id.toString());
+        wOt += Number((att as any).overtime_hours || 0);
+      }
+
+      const wQty = wGuards.size > 0
+        ? wGuards.size
+        : (attendances.length === 0 ? Math.max(1, Math.round((society.required_guards || 4) / Math.max(1, allWingsList.length))) : 0);
+      const wDays = wAtts.length > 0
+        ? wAtts.length
+        : (attendances.length === 0 ? wQty * (daysInMonth >= 30 ? 28 : daysInMonth) : 0);
+      const wAmount = Math.round((wDays * perDayRate) * 100) / 100;
+
+      wingBreakdown.push({
+        wing: wName,
+        label: wingLabel,
+        quantity: wQty,
+        ratePerMonth,
+        perDayRate,
+        perHrRate: 0,
+        otHours: wOt,
+        totalDays: wDays,
+        totalAmount: wAmount,
+      });
+    }
+
+    // Any attendances without a selected_wing (General / Unassigned)
+    const unassignedAtts = attendances.filter((att) => !matchedIds.has(att._id.toString()));
+    if (unassignedAtts.length > 0) {
+      const uGuards = new Set<string>();
+      let uOt = 0;
+      for (const att of unassignedAtts) {
+        if (att.watchman_id) uGuards.add(att.watchman_id.toString());
+        uOt += Number((att as any).overtime_hours || 0);
+      }
+      const uDays = unassignedAtts.length;
+      wingBreakdown.push({
+        wing: 'General',
+        label: allWingsList.length > 0 ? 'General / Main Gate' : 'All Wings',
+        quantity: uGuards.size,
+        ratePerMonth,
+        perDayRate,
+        perHrRate: 0,
+        otHours: uOt,
+        totalDays: uDays,
+        totalAmount: Math.round((uDays * perDayRate) * 100) / 100,
+      });
+    }
+  }
 
   // Month formatting
   const monthDate = new Date(year, month - 1, 1);
@@ -845,7 +943,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
         ratePerMonth,
         perDayRate,
         perHrRate: 0,
-        otHours: 0,
+        otHours: totalOtHours,
         totalDays,
         subTotalA,
         subTotalB,
@@ -855,6 +953,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
         year,
         month,
         daysInMonth,
+        wingBreakdown,
       },
     },
   });
