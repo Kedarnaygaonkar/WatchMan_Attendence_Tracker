@@ -699,8 +699,6 @@ export default function ReportsPage() {
       'Rate / Month',
       'Per Day Rate',
       'Total Days',
-      'Sub Total A',
-      'Sub Total B',
       'Round Off',
       'Total Amount',
       'Amount in Words',
@@ -724,8 +722,6 @@ export default function ReportsPage() {
       item.ratePerMonth.toFixed(2),
       item.perDayRate.toFixed(2),
       item.totalDays,
-      effectiveSubTotalA.toFixed(2),
-      effectiveSubTotalB.toFixed(2),
       effectiveRoundOff.toFixed(2),
       effectiveRoundedTotal.toFixed(2),
       effectiveAmountInWords,
@@ -2497,34 +2493,6 @@ export default function ReportsPage() {
                             <td className="border-r border-black"></td>
                             <td className="border-r border-black"></td>
                             <td></td>
-                          </tr>
-
-                          {/* Sub Total A */}
-                          <tr className="border-t border-black text-black">
-                            <td colSpan={2} className="py-1 px-2 border-r border-black font-bold text-right">
-                              Sub Total A :
-                            </td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="py-1 px-2 text-right font-mono font-semibold">{effectiveSubTotalA.toFixed(2)}</td>
-                          </tr>
-
-                          {/* Sub Total B */}
-                          <tr className="border-t border-black text-black">
-                            <td colSpan={2} className="py-1 px-2 border-r border-black font-bold text-right">
-                              Sub Total B :
-                            </td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="border-r border-black"></td>
-                            <td className="py-1 px-2 text-right font-mono font-semibold">{effectiveSubTotalB.toFixed(2)}</td>
                           </tr>
 
                           {/* ROUND OFF */}
