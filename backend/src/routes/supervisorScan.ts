@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import { getDistance } from 'geolib';
 import { Agency, Society, Supervisor, SupervisorVisit } from '../models';
 import { asyncHandler, AppError } from '../middleware/errorHandler';
+import { uploadBase64Image } from '../utils/blobStorage';
 
 const router = Router();
 // ⚠️ ALL routes here are PUBLIC — accessed via the agency's supervisor check-in URL
@@ -237,6 +238,7 @@ router.post(
 
     const now = new Date();
     const visitDate = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+    const uploadedSelfieUrl = await uploadBase64Image(selfie_url, 'supervisor-selfies', supervisor.employee_id);
 
     const visit = await SupervisorVisit.create({
       agency_id: agency._id,
@@ -244,7 +246,7 @@ router.post(
       society_id: society._id,
       visit_date: visitDate,
       visit_time: now,
-      selfie_url,
+      selfie_url: uploadedSelfieUrl,
       latitude,
       longitude,
       gps_accuracy,

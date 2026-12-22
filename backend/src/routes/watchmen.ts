@@ -10,6 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as xlsx from 'xlsx';
 import { Watchman, User, Assignment, Agency } from '../models';
 import { escapeRegex } from '../utils/regex';
+import { uploadImageBuffer } from '../utils/blobStorage';
 
 const router = Router();
 router.use(authenticate);
@@ -22,15 +23,9 @@ const memoryUpload = multer({
   limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
 });
 
-// Photo upload config
-const storage = multer.diskStorage({
-  destination: config.uploads.dir,
-  filename: (_req, file, cb) => {
-    cb(null, `profile-${uuidv4()}${path.extname(file.originalname)}`);
-  },
-});
+// Photo upload config (memory storage for Vercel Blob upload)
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: config.uploads.maxFileSizeMb * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (file.mimetype.startsWith('image/')) cb(null, true);
@@ -479,10 +474,15 @@ router.post('/:id/photo', requireRole(['agency_admin', 'super_admin']), upload.s
   const agencyId = getAgencyId(req);
   if (!req.file) throw new AppError('No file uploaded', 400);
 
-  const url = `/uploads/${req.file.filename}`;
-  
   const watchman = await Watchman.findOne({ _id: req.params.id, agency_id: agencyId });
   if (!watchman) throw new AppError('Watchman not found', 404);
+
+  const url = await uploadImageBuffer(
+    req.file.buffer,
+    'watchman-profiles',
+    watchman.employee_id || req.params.id,
+    req.file.mimetype
+  );
 
   watchman.profile_photo_url = url;
   await watchman.save();

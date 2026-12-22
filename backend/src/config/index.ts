@@ -1,5 +1,11 @@
 import dotenv from 'dotenv';
+import path from 'path';
+
+// Load .env first, and supplement with .env.local (for Vercel Blob / pulled dev vars)
 dotenv.config();
+dotenv.config({ path: path.resolve(__dirname, '../../.env'), override: false });
+dotenv.config({ path: path.resolve(process.cwd(), '.env.local'), override: false });
+dotenv.config({ path: path.resolve(__dirname, '../../.env.local'), override: false });
 
 export const config = {
   port: parseInt(process.env.PORT || '3001', 10),

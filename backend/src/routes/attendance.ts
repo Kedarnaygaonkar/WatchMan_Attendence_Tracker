@@ -11,19 +11,14 @@ import { analyzeGpsFlags } from '../utils/gpsFlags';
 import { config } from '../config';
 import { Watchman, Assignment, Attendance, Society, Shift, Agency } from '../models';
 import { escapeRegex } from '../utils/regex';
+import { uploadImageBuffer } from '../utils/blobStorage';
 
 const router = Router();
 router.use(authenticate);
 
-// Selfie upload config
-const storage = multer.diskStorage({
-  destination: config.uploads.dir,
-  filename: (_req, file, cb) => {
-    cb(null, `selfie-${uuidv4()}${path.extname(file.originalname)}`);
-  },
-});
+// Selfie upload config (memory storage for Vercel Blob upload)
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: config.uploads.maxFileSizeMb * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (file.mimetype.startsWith('image/')) cb(null, true);
@@ -262,8 +257,10 @@ router.post(
     // 9. Determine attendance status (PRESENT or LATE)
     const status = determineAttendanceStatus(timeStr, shiftStart, sh.late_threshold_minutes);
 
-    // 10. Store selfie URL
-    const selfieUrl = req.file ? `/uploads/${req.file.filename}` : null;
+    // 10. Upload selfie to Vercel Blob (or local fallback)
+    const selfieUrl = req.file
+      ? await uploadImageBuffer(req.file.buffer, 'watchman-selfies', watchman.employee_id, req.file.mimetype)
+      : null;
 
     // 11. Create attendance record
     const att = new Attendance({

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Gate, Watchman, Attendance, Shift, Assignment, Agency } from '../models';
 import { asyncHandler, AppError } from '../middleware/errorHandler';
 import { getDistance } from 'geolib';
+import { uploadBase64Image } from '../utils/blobStorage';
 
 const router = Router();
 // ⚠️ ALL routes here are PUBLIC — no authenticate middleware
@@ -241,6 +242,8 @@ router.post(
     const diffMinutes = (now.getTime() - shiftStart.getTime()) / 60000;
     const isLate = diffMinutes > shift.late_threshold_minutes;
 
+    const uploadedSelfieUrl = await uploadBase64Image(selfie_url, 'watchman-selfies', watchman.employee_id);
+
     const record = await Attendance.create({
       agency_id: gate.agency_id,
       watchman_id: watchman._id,
@@ -249,7 +252,7 @@ router.post(
       shift_id: shift._id,
       attendance_date: today,
       check_in_time: now,
-      selfie_url: selfie_url ?? undefined,
+      selfie_url: uploadedSelfieUrl ?? undefined,
       latitude: latitude ?? undefined,
       longitude: longitude ?? undefined,
       gps_accuracy: gps_accuracy ?? undefined,
@@ -342,9 +345,10 @@ router.post(
     const now = new Date();
     const durationMs = now.getTime() - record.check_in_time.getTime();
     const durationMinutes = Math.round(durationMs / 60000);
+    const uploadedCheckoutSelfieUrl = await uploadBase64Image(selfie_url, 'watchman-selfies', `${watchman.employee_id}-out`);
 
     record.set('check_out_time', now);
-    record.set('check_out_selfie_url', selfie_url || null);
+    record.set('check_out_selfie_url', uploadedCheckoutSelfieUrl || null);
     record.set('check_out_latitude', latitude || null);
     record.set('check_out_longitude', longitude || null);
     record.set('duration_minutes', durationMinutes);

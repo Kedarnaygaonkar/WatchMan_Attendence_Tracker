@@ -5,6 +5,19 @@ import { authenticate, requireRole } from '../middleware/auth';
 import { asyncHandler, AppError } from '../middleware/errorHandler';
 import { Agency, User } from '../models';
 import { escapeRegex } from '../utils/regex';
+import { uploadBase64Image } from '../utils/blobStorage';
+
+const AGENCY_IMAGE_FIELDS = ['logo_url', 'banner_url', 'footer_url', 'background_url'] as const;
+
+async function uploadAgencyImages(data: Record<string, any>, prefixBase: string): Promise<void> {
+  await Promise.all(
+    AGENCY_IMAGE_FIELDS.map(async (field) => {
+      if (typeof data[field] === 'string' && data[field].startsWith('data:image/')) {
+        data[field] = await uploadBase64Image(data[field], 'agency-assets', `${prefixBase}-${field}`);
+      }
+    })
+  );
+}
 
 const router = Router();
 
@@ -108,6 +121,7 @@ router.post(
     }
 
     const { password, ...agencyData } = parse.data;
+    await uploadAgencyImages(agencyData, email.split('@')[0]);
     const agency = await Agency.create({ ...agencyData, email });
 
     // Create or update agency admin User account if password provided
@@ -169,6 +183,7 @@ router.put(
     if (agencyUpdateData.email) {
       agencyUpdateData.email = newEmail;
     }
+    await uploadAgencyImages(agencyUpdateData, String(id));
 
     const agency = await Agency.findByIdAndUpdate(
       id,

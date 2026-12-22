@@ -19,3 +19,5 @@ backend/uploads/
 *.sw?
 backend/scratch_test.ts
 backend/scratch_test.js
+.vercel/
+**/.vercel/
