@@ -2,7 +2,9 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { authenticate, requireRole } from '../middleware/auth';
 import { asyncHandler, AppError, logAudit } from '../middleware/errorHandler';
+import mongoose from 'mongoose';
 import { Society, Assignment, Gate, Attendance, DeliveryVisit } from '../models';
+import { escapeRegex } from '../utils/regex';
 
 const router = Router();
 router.use(authenticate);
@@ -46,10 +48,11 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
   if (active !== undefined) {
     matchStage.is_active = active === 'true';
   }
-  if (search) {
+  if (search && typeof search === 'string' && search.trim()) {
+    const safeSearch = escapeRegex(search.trim());
     matchStage.$or = [
-      { name: { $regex: search, $options: 'i' } },
-      { address: { $regex: search, $options: 'i' } },
+      { name: { $regex: safeSearch, $options: 'i' } },
+      { address: { $regex: safeSearch, $options: 'i' } },
     ];
   }
 
@@ -88,9 +91,17 @@ router.get('/', asyncHandler(async (req: Request, res: Response) => {
 /** GET /api/societies/:id — get single society */
 router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
   const agencyId = getAgencyId(req);
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    throw new AppError('Invalid society ID', 400);
+  }
+
+  const singleMatch: any = { _id: new mongoose.Types.ObjectId(req.params.id) };
+  if (agencyId && mongoose.Types.ObjectId.isValid(agencyId)) {
+    singleMatch.agency_id = new mongoose.Types.ObjectId(agencyId);
+  }
 
   const societies = await Society.aggregate([
-    { $match: { _id: req.params.id, agency_id: agencyId } },
+    { $match: singleMatch },
     {
       $lookup: {
         from: 'assignments',

@@ -10,6 +10,7 @@ import { checkGeofence } from '../utils/haversine';
 import { analyzeGpsFlags } from '../utils/gpsFlags';
 import { config } from '../config';
 import { Watchman, Assignment, Attendance, Society, Shift, Agency } from '../models';
+import { escapeRegex } from '../utils/regex';
 
 const router = Router();
 router.use(authenticate);
@@ -404,12 +405,13 @@ router.get(
     ];
 
     if (search && typeof search === 'string' && search.trim()) {
+      const safeSearch = escapeRegex(search.trim());
       pipeline.push({
         $match: {
           $or: [
-            { watchman_name: { $regex: search.trim(), $options: 'i' } },
-            { employee_id: { $regex: search.trim(), $options: 'i' } },
-            { society_name: { $regex: search.trim(), $options: 'i' } },
+            { watchman_name: { $regex: safeSearch, $options: 'i' } },
+            { employee_id: { $regex: safeSearch, $options: 'i' } },
+            { society_name: { $regex: safeSearch, $options: 'i' } },
           ],
         },
       });

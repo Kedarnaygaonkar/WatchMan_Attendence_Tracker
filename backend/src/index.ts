@@ -29,6 +29,9 @@ import supervisorScanRoutes from './routes/supervisorScan';
 
 const app = express();
 
+// Trust Vercel / reverse-proxy X-Forwarded-For headers so rate limiters key per real client IP
+app.set('trust proxy', 1);
+
 // ── Database Connection Middleware (Serverless Safe) ──
 app.use(async (_req, _res, next) => {
   await connectDB();
@@ -63,7 +66,7 @@ const authLimiter = rateLimit({
 
 const attendanceLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
-  max: 10, // Max 10 attendance submissions per minute
+  max: 60, // Allow multiple guards/supervisors sharing a society Wi-Fi / NAT IP
   message: { success: false, message: 'Too many requests. Please try again.' },
 });
 

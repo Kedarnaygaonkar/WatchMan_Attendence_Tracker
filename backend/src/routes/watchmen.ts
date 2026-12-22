@@ -9,6 +9,7 @@ import { config } from '../config';
 import { v4 as uuidv4 } from 'uuid';
 import * as xlsx from 'xlsx';
 import { Watchman, User, Assignment, Agency } from '../models';
+import { escapeRegex } from '../utils/regex';
 
 const router = Router();
 router.use(authenticate);
@@ -72,11 +73,12 @@ router.get('/', requireRole(['agency_admin', 'super_admin']), asyncHandler(async
   if (status) {
     matchStage.status = status;
   }
-  if (search) {
+  if (search && typeof search === 'string' && search.trim()) {
+    const safeSearch = escapeRegex(search.trim());
     matchStage.$or = [
-      { full_name: { $regex: search, $options: 'i' } },
-      { employee_id: { $regex: search, $options: 'i' } },
-      { phone: { $regex: search, $options: 'i' } },
+      { full_name: { $regex: safeSearch, $options: 'i' } },
+      { employee_id: { $regex: safeSearch, $options: 'i' } },
+      { phone: { $regex: safeSearch, $options: 'i' } },
     ];
   }
 

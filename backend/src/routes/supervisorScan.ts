@@ -146,6 +146,10 @@ router.post(
 
     if (!supervisor) throw new AppError('Supervisor not found or inactive', 404);
 
+    if (supervisor.face_registered) {
+      throw new AppError('Face is already registered. Ask your agency admin to reset it.', 409);
+    }
+
     supervisor.face_descriptor = face_descriptor;
     supervisor.face_registered = true;
     await supervisor.save();
@@ -199,6 +203,10 @@ router.post(
     }).lean();
 
     if (!supervisor) throw new AppError('Supervisor not found or inactive', 404);
+
+    if (supervisor.face_registered && face_verified !== true) {
+      throw new AppError('Face verification is required to mark society visit', 403);
+    }
 
     if (!mongoose.Types.ObjectId.isValid(society_id)) {
       throw new AppError('Invalid society selected', 400);

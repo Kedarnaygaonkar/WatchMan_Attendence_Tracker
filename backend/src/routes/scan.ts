@@ -141,8 +141,13 @@ router.post(
     const watchman = await Watchman.findOne({
       employee_id: employee_id.trim().toUpperCase(),
       agency_id: gate.agency_id,
+      status: 'active',
     });
-    if (!watchman) throw new AppError('Guard ID not found', 404);
+    if (!watchman) throw new AppError('Guard ID not found or inactive', 404);
+
+    if (watchman.face_registered) {
+      throw new AppError('Face is already registered. Ask your agency admin to reset it.', 409);
+    }
 
     watchman.face_descriptor = face_descriptor;
     watchman.face_registered = true;
@@ -190,6 +195,10 @@ router.post(
       status: 'active',
     }).lean();
     if (!watchman) throw new AppError('Guard ID not found or inactive', 404);
+
+    if (watchman.face_registered && face_verified !== true) {
+      throw new AppError('Face verification is required to mark check-in', 403);
+    }
 
     const shift = await Shift.findById(shift_id).lean();
     if (!shift) throw new AppError('Shift not found', 404);
@@ -305,6 +314,10 @@ router.post(
       status: 'active',
     }).lean();
     if (!watchman) throw new AppError('Guard ID not found or inactive', 404);
+
+    if (watchman.face_registered && face_verified !== true) {
+      throw new AppError('Face verification is required to check out', 403);
+    }
 
     const todayObj = new Date();
     todayObj.setHours(0, 0, 0, 0);

@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { authenticate, requireRole } from '../middleware/auth';
 import { asyncHandler, AppError, logAudit } from '../middleware/errorHandler';
 import { Agency, Supervisor, SupervisorVisit } from '../models';
+import { escapeRegex } from '../utils/regex';
 
 const router = Router();
 router.use(authenticate);
@@ -143,51 +144,46 @@ router.get(
     if (status) {
       matchStage.status = status;
     }
-    if (search) {
+    if (search && typeof search === 'string' && search.trim()) {
+      const safeSearch = escapeRegex(search.trim());
       matchStage.$or = [
-        { full_name: { $regex: search, $options: 'i' } },
-        { employee_id: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } },
+        { full_name: { $regex: safeSearch, $options: 'i' } },
+        { employee_id: { $regex: safeSearch, $options: 'i' } },
+        { phone: { $regex: safeSearch, $options: 'i' } },
       ];
     }
 
-    const supervisors = await Supervisor.aggregate([
-      { $match: matchStage },
-      {
-        $lookup: {
-          from: 'agencies',
-          localField: 'agency_id',
-          foreignField: '_id',
-          as: 'agency',
-        },
-      },
-      { $unwind: { path: '$agency', preserveNullAndEmptyArrays: true } },
-      {
-        $lookup: {
-          from: 'supervisorvisits',
-          localField: '_id',
-          foreignField: 'supervisor_id',
-          as: 'visits',
-        },
-      },
-      {
-        $addFields: {
-          id: '$_id',
-          agency_name: { $ifNull: ['$agency.name', ''] },
-          total_visits: { $size: '$visits' },
-        },
-      },
-      {
-        $project: {
-          visits: 0,
-          agency: 0,
-          face_descriptor: 0,
-        },
-      },
-      { $sort: { full_name: 1 } },
-    ]);
+    const supervisors = await Supervisor.find(matchStage)
+      .select('-face_descriptor')
+      .populate<{ agency_id: any }>('agency_id', 'name')
+      .sort({ full_name: 1 })
+      .lean();
 
-    res.json({ success: true, data: supervisors });
+    const supIds = supervisors.map((s: any) => s._id);
+    const visitCounts = supIds.length > 0
+      ? await SupervisorVisit.aggregate([
+          { $match: { supervisor_id: { $in: supIds } } },
+          { $group: { _id: '$supervisor_id', count: { $sum: 1 } } },
+        ])
+      : [];
+
+    const visitCountMap = new Map<string, number>(
+      visitCounts.map((v: any) => [v._id.toString(), v.count])
+    );
+
+    const formatted = supervisors.map((s: any) => {
+      const { _id, __v, agency_id: agencyDoc, ...rest } = s;
+      const id = _id.toString();
+      return {
+        id,
+        ...rest,
+        agency_id: agencyDoc?._id ? agencyDoc._id.toString() : agencyDoc?.toString() || '',
+        agency_name: agencyDoc?.name || '',
+        total_visits: visitCountMap.get(id) || 0,
+      };
+    });
+
+    res.json({ success: true, data: formatted });
   })
 );
 

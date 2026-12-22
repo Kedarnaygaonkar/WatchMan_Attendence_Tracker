@@ -147,7 +147,7 @@ router.get('/live-attendance', asyncHandler(async (req: Request, res: Response) 
         end_time: '$shift.end_time',
       },
     },
-    { $project: { watchman: 0, society: 0, shift: 0 } },
+    { $project: { watchman: 0, society: 0, shift: 0, selfie_url: 0, check_out_selfie_url: 0 } },
     { $sort: { check_in_time: -1 } },
   ]);
 
@@ -178,85 +178,44 @@ router.get('/missing-attendance', asyncHandler(async (req: Request, res: Respons
   };
   if (agencyId) matchAssignment.agency_id = new mongoose.Types.ObjectId(agencyId);
 
-  const assignments = await Assignment.aggregate([
-    {
-      $match: matchAssignment,
-    },
-    {
-      $lookup: {
-        from: 'attendances',
-        let: { wId: '$watchman_id', sId: '$shift_id' },
-        pipeline: [
-          {
-            $match: {
-              $expr: {
-                $and: [
-                  { $eq: ['$watchman_id', '$$wId'] },
-                  { $eq: ['$shift_id', '$$sId'] },
-                  { $eq: ['$attendance_date', today] },
-                ],
-              },
-            },
-          },
-        ],
-        as: 'attendances',
-      },
-    },
-    { $match: { attendances: { $size: 0 } } },
-    {
-      $lookup: {
-        from: 'watchmen',
-        localField: 'watchman_id',
-        foreignField: '_id',
-        as: 'watchman',
-      },
-    },
-    { $unwind: '$watchman' },
-    {
-      $lookup: {
-        from: 'societies',
-        localField: 'society_id',
-        foreignField: '_id',
-        as: 'society',
-      },
-    },
-    { $unwind: '$society' },
-    {
-      $lookup: {
-        from: 'shifts',
-        localField: 'shift_id',
-        foreignField: '_id',
-        as: 'shift',
-      },
-    },
-    { $unwind: '$shift' },
-    {
-      $addFields: {
-        assignment_id: '$_id',
-        watchman_name: '$watchman.full_name',
-        employee_id: '$watchman.employee_id',
-        watchman_phone: '$watchman.phone',
-        society_name: '$society.name',
-        shift_name: '$shift.name',
-        start_time: '$shift.start_time',
-        end_time: '$shift.end_time',
-        late_threshold_minutes: '$shift.late_threshold_minutes',
-      },
-    },
-    { $project: { watchman: 0, society: 0, shift: 0, attendances: 0 } },
-    { $sort: { start_time: 1, watchman_name: 1 } },
+  const attFilter: any = { attendance_date: today };
+  if (agencyId) attFilter.agency_id = new mongoose.Types.ObjectId(agencyId);
+
+  const [assignments, todaysAttendances] = await Promise.all([
+    Assignment.find(matchAssignment)
+      .populate('watchman_id', 'full_name employee_id phone')
+      .populate('society_id', 'name')
+      .populate('shift_id', 'name start_time end_time late_threshold_minutes')
+      .lean(),
+    Attendance.find(attFilter).select('watchman_id shift_id').lean(),
   ]);
 
-  const missing = assignments.filter(row => {
-    const start = row.start_time.slice(0, 5);
-    return now >= start;
-  }).map(a => {
-    a.assignment_id = a.assignment_id.toString();
-    a.id = a._id.toString();
-    delete a._id;
-    delete a.__v;
-    return a;
-  });
+  // O(1) lookup Set of watchman|shift combinations already marked today
+  const markedSet = new Set<string>(
+    todaysAttendances.map((a: any) => `${a.watchman_id?.toString()}|${a.shift_id?.toString()}`)
+  );
+
+  const missing = assignments
+    .filter((row: any) => {
+      if (!row.watchman_id || !row.society_id || !row.shift_id) return false;
+      const key = `${row.watchman_id._id?.toString() || row.watchman_id}|${row.shift_id._id?.toString() || row.shift_id}`;
+      if (markedSet.has(key)) return false;
+      const start = (row.shift_id.start_time || '').slice(0, 5);
+      return now >= start;
+    })
+    .map((a: any) => ({
+      id: a._id.toString(),
+      assignment_id: a._id.toString(),
+      watchman_name: a.watchman_id.full_name,
+      employee_id: a.watchman_id.employee_id,
+      watchman_phone: a.watchman_id.phone,
+      society_name: a.society_id.name,
+      shift_name: a.shift_id.name,
+      start_time: a.shift_id.start_time,
+      end_time: a.shift_id.end_time,
+      late_threshold_minutes: a.shift_id.late_threshold_minutes,
+    }))
+    .sort((a, b) => (a.start_time || '').localeCompare(b.start_time || '') || (a.watchman_name || '').localeCompare(b.watchman_name || ''));
 
   res.json({ success: true, data: missing });
 }));
@@ -277,45 +236,36 @@ router.get('/society-coverage', asyncHandler(async (req: Request, res: Response)
     matchSoc.agency_id = new mongoose.Types.ObjectId(agencyId);
   }
 
-  const societies = await Society.aggregate([
-    { $match: matchSoc },
-    {
-      $lookup: {
-        from: 'attendances',
-        let: { sId: '$_id' },
-        pipeline: [
-          {
-            $match: {
-              $expr: {
-                $and: [
-                  { $eq: ['$society_id', '$$sId'] },
-                  { $in: ['$status', ['present', 'late']] },
-                ],
-              },
-              $or: [
-                { attendance_date: today },
-                { check_in_time: { $gte: wideStart, $lte: wideEnd } },
-              ],
-            },
-          },
-        ],
-        as: 'attendances',
-      },
-    },
-    {
-      $addFields: {
-        present_count: { $size: '$attendances' },
-      },
-    },
-    { $project: { attendances: 0 } },
-    { $sort: { name: 1 } },
+  const attMatch: any = {
+    status: { $in: ['present', 'late'] },
+    $or: [
+      { attendance_date: today },
+      { check_in_time: { $gte: wideStart, $lte: wideEnd } },
+    ],
+  };
+  if (agencyId && mongoose.Types.ObjectId.isValid(agencyId)) {
+    attMatch.agency_id = new mongoose.Types.ObjectId(agencyId);
+  }
+
+  const [societies, counts] = await Promise.all([
+    Society.find(matchSoc).sort({ name: 1 }).lean(),
+    Attendance.aggregate([
+      { $match: attMatch },
+      { $group: { _id: '$society_id', count: { $sum: 1 } } },
+    ]),
   ]);
 
-  const formatted = societies.map(s => {
-    s.id = s._id.toString();
-    delete s._id;
-    delete s.__v;
-    return s;
+  const countMap = new Map<string, number>(
+    counts.filter((c: any) => c._id).map((c: any) => [c._id.toString(), c.count])
+  );
+
+  const formatted = societies.map((s: any) => {
+    const { _id, __v, ...rest } = s;
+    return {
+      id: _id.toString(),
+      ...rest,
+      present_count: countMap.get(_id.toString()) || 0,
+    };
   });
 
   res.json({ success: true, data: formatted });

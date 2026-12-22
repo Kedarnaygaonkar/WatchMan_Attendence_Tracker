@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { authenticate, requireRole } from '../middleware/auth';
 import { asyncHandler, AppError } from '../middleware/errorHandler';
 import { Agency, User } from '../models';
+import { escapeRegex } from '../utils/regex';
 
 const router = Router();
 
@@ -41,20 +42,21 @@ router.get(
     const filter: any = {};
     if (active === 'true') filter.status = 'active';
 
-    if (search) {
+    if (search && typeof search === 'string' && search.trim()) {
+      const safeSearch = escapeRegex(search.trim());
       filter.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { email: { $regex: safeSearch, $options: 'i' } },
       ];
     }
 
-    const agencies = await Agency.find(filter).sort({ name: 1 });
+    const agencies = await Agency.find(filter).sort({ name: 1 }).lean();
     const agencyIds = agencies.map((a) => a._id);
 
     const adminUsers = await User.find({
       agency_id: { $in: agencyIds },
       role: 'agency_admin',
-    }).select('email name agency_id is_active createdAt last_login');
+    }).select('email name agency_id is_active createdAt last_login').lean();
 
     const adminByAgencyId = new Map(
       adminUsers
@@ -62,11 +64,12 @@ router.get(
         .map((u) => [u.agency_id!.toString(), u])
     );
 
-    const agenciesWithAdmin = agencies.map((agency) => {
-      const agencyJson: any = agency.toJSON();
-      const admin = adminByAgencyId.get(agency._id.toString());
+    const agenciesWithAdmin = agencies.map((agency: any) => {
+      const { _id, __v, ...rest } = agency;
+      const admin = adminByAgencyId.get(_id.toString());
       return {
-        ...agencyJson,
+        id: _id.toString(),
+        ...rest,
         admin_user: admin
           ? {
               email: admin.email,

@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authenticate, requireRole } from '../middleware/auth';
 import { asyncHandler } from '../middleware/errorHandler';
 import { Watchman, Attendance, Assignment, Society, Agency, Supervisor, SupervisorVisit } from '../models';
+import { escapeRegex } from '../utils/regex';
 import mongoose from 'mongoose';
 
 const router = Router();
@@ -166,85 +167,70 @@ router.get('/monthly', asyncHandler(async (req: Request, res: Response) => {
   const endDate = new Date(year, month, 0, 23, 59, 59, 999); // Last moment of month
 
   const matchObj: any = { status: 'active' };
-  if (agencyId) matchObj.agency_id = new mongoose.Types.ObjectId(agencyId);
+  if (agencyId && mongoose.Types.ObjectId.isValid(agencyId)) {
+    matchObj.agency_id = new mongoose.Types.ObjectId(agencyId);
+  }
 
-  const watchmen = await Watchman.aggregate([
-    { $match: matchObj },
-    ...(societyId ? [
+  const attMatch: any = {
+    $or: [
+      { attendance_date: { $gte: startDate, $lte: endDate } },
+      { check_in_time: { $gte: startDate, $lte: endDate } },
+    ],
+  };
+  if (agencyId && mongoose.Types.ObjectId.isValid(agencyId)) {
+    attMatch.agency_id = new mongoose.Types.ObjectId(agencyId);
+  }
+  if (societyId && mongoose.Types.ObjectId.isValid(societyId)) {
+    attMatch.society_id = new mongoose.Types.ObjectId(societyId);
+  }
+
+  // Filter watchmen by society assignment if societyId provided
+  let assignedWatchmanIds: mongoose.Types.ObjectId[] | null = null;
+  if (societyId && mongoose.Types.ObjectId.isValid(societyId)) {
+    const assocs = await Assignment.find({ society_id: societyId }).select('watchman_id').lean();
+    assignedWatchmanIds = assocs.map((a: any) => a.watchman_id);
+    matchObj._id = { $in: assignedWatchmanIds };
+  }
+
+  const [watchmen, attAgg] = await Promise.all([
+    Watchman.find(matchObj).select('full_name employee_id phone status').sort({ full_name: 1 }).lean(),
+    Attendance.aggregate([
+      { $match: attMatch },
       {
-        $lookup: {
-          from: 'assignments',
-          localField: '_id',
-          foreignField: 'watchman_id',
-          as: 'assignments'
-        }
-      },
-      {
-        $match: {
-          'assignments.society_id': new mongoose.Types.ObjectId(societyId)
-        }
-      }
-    ] : []),
-    {
-      $lookup: {
-        from: 'attendances',
-        let: { wId: '$_id' },
-        pipeline: [
-          {
-            $match: {
-              $expr: {
-                $and: [
-                  { $eq: ['$watchman_id', '$$wId'] },
-                  {
-                    $or: [
-                      { $and: [{ $gte: ['$attendance_date', startDate] }, { $lte: ['$attendance_date', endDate] }] },
-                      { $and: [{ $gte: ['$check_in_time', startDate] }, { $lte: ['$check_in_time', endDate] }] },
-                    ],
-                  },
-                  ...(societyId ? [{ $eq: ['$society_id', new mongoose.Types.ObjectId(societyId)] }] : []),
-                ],
-              },
+        $group: {
+          _id: '$watchman_id',
+          days_present: { $sum: { $cond: [{ $eq: ['$status', 'present'] }, 1, 0] } },
+          days_late: { $sum: { $cond: [{ $eq: ['$status', 'late'] }, 1, 0] } },
+          days_absent: { $sum: { $cond: [{ $eq: ['$status', 'absent'] }, 1, 0] } },
+          suspicious_count: {
+            $sum: {
+              $cond: [{ $in: ['$verification_status', ['suspicious', 'review_required']] }, 1, 0],
             },
           },
-        ],
-        as: 'attendances',
+          total_records: { $sum: 1 },
+        },
       },
-    },
-    {
-      $addFields: {
-        days_present: {
-          $size: {
-            $filter: { input: '$attendances', as: 'a', cond: { $eq: ['$$a.status', 'present'] } },
-          },
-        },
-        days_late: {
-          $size: {
-            $filter: { input: '$attendances', as: 'a', cond: { $eq: ['$$a.status', 'late'] } },
-          },
-        },
-        days_absent: {
-          $size: {
-            $filter: { input: '$attendances', as: 'a', cond: { $eq: ['$$a.status', 'absent'] } },
-          },
-        },
-        suspicious_count: {
-          $size: {
-            $filter: { input: '$attendances', as: 'a', cond: { $in: ['$$a.verification_status', ['suspicious', 'review_required']] } },
-          },
-        },
-        total_records: { $size: '$attendances' },
-      },
-    },
-    { $project: { attendances: 0, assignments: 0 } },
-    { $sort: { full_name: 1 } },
+    ]),
   ]);
 
-  const formatted = watchmen.map(w => {
-    w.watchman_id = w._id.toString();
-    w.id = w._id.toString();
-    delete w._id;
-    delete w.__v;
-    return w;
+  const statsMap = new Map<string, any>(
+    attAgg.filter((r: any) => r._id).map((r: any) => [r._id.toString(), r])
+  );
+
+  const formatted = watchmen.map((w: any) => {
+    const id = w._id.toString();
+    const st = statsMap.get(id);
+    const { _id, __v, ...rest } = w;
+    return {
+      ...rest,
+      id,
+      watchman_id: id,
+      days_present: st?.days_present || 0,
+      days_late: st?.days_late || 0,
+      days_absent: st?.days_absent || 0,
+      suspicious_count: st?.suspicious_count || 0,
+      total_records: st?.total_records || 0,
+    };
   });
 
   res.json({
@@ -305,7 +291,7 @@ router.get('/watchman/:id', asyncHandler(async (req: Request, res: Response) => 
         end_time: { $ifNull: ['$shift.end_time', ''] },
       },
     },
-    { $project: { society: 0, shift: 0 } },
+    { $project: { society: 0, shift: 0, selfie_url: 0, check_out_selfie_url: 0 } },
     { $sort: { attendance_date: -1, check_in_time: -1 } },
   ]);
 
@@ -379,7 +365,7 @@ router.get('/suspicious', asyncHandler(async (req: Request, res: Response) => {
         shift_name: { $ifNull: ['$shift.name', 'Standard Shift'] },
       },
     },
-    { $project: { watchman: 0, society: 0, shift: 0 } },
+    { $project: { watchman: 0, society: 0, shift: 0, selfie_url: 0, check_out_selfie_url: 0 } },
     { $sort: { attendance_date: -1, check_in_time: -1 } },
   ]);
 
@@ -750,7 +736,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
 
   // Filter by wing if not 'all'
   if (wing && wing.toLowerCase() !== 'all') {
-    const cleanWing = wing.replace(/wing/i, '').trim();
+    const cleanWing = escapeRegex(wing.replace(/wing/i, '').trim());
     matchStage.$and = [
       {
         $or: [
@@ -762,7 +748,9 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
     ];
   }
 
-  const attendances = await Attendance.find(matchStage).lean();
+  const attendances = await Attendance.find(matchStage)
+    .select('watchman_id selected_wing overtime_hours')
+    .lean();
 
   // Distinct guards deployed
   const guardIds = new Set<string>();
@@ -814,32 +802,30 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
     const configuredWings: string[] = Array.isArray(society.wings) ? society.wings : [];
     const seenNormalized = new Set<string>(configuredWings.map((w) => w.replace(/wing/i, '').trim().toLowerCase()));
 
-    // Include any wing present in attendances that isn't in configuredWings
+    // O(A) single-pass bucket grouping by normalized wing name
+    const wingBuckets = new Map<string, typeof attendances>();
     const allWingsList: string[] = [...configuredWings];
+
     for (const att of attendances) {
       const rawW = (att as any).selected_wing ? String((att as any).selected_wing).trim() : '';
-      if (rawW) {
-        const norm = rawW.replace(/wing/i, '').trim().toLowerCase();
-        if (!seenNormalized.has(norm)) {
-          seenNormalized.add(norm);
-          allWingsList.push(rawW);
-        }
+      if (!rawW) {
+        if (!wingBuckets.has('__unassigned__')) wingBuckets.set('__unassigned__', []);
+        wingBuckets.get('__unassigned__')!.push(att);
+        continue;
       }
+      const norm = rawW.replace(/wing/i, '').trim().toLowerCase();
+      if (!seenNormalized.has(norm)) {
+        seenNormalized.add(norm);
+        allWingsList.push(rawW);
+      }
+      if (!wingBuckets.has(norm)) wingBuckets.set(norm, []);
+      wingBuckets.get(norm)!.push(att);
     }
 
-    const matchedIds = new Set<string>();
-
     for (const wName of allWingsList) {
-      const cleanW = wName.replace(/wing/i, '').trim();
+      const cleanW = wName.replace(/wing/i, '').trim().toLowerCase();
       const wingLabel = wName.toLowerCase().includes('wing') ? wName : `${wName} Wing`;
-      const wAtts = attendances.filter((att) => {
-        const raw = (att as any).selected_wing ? String((att as any).selected_wing).trim() : '';
-        if (!raw) return false;
-        const rawClean = raw.replace(/wing/i, '').trim().toLowerCase();
-        const match = rawClean === cleanW.toLowerCase() || raw.toLowerCase() === wName.toLowerCase();
-        if (match) matchedIds.add(att._id.toString());
-        return match;
-      });
+      const wAtts = wingBuckets.get(cleanW) || [];
 
       const wGuards = new Set<string>();
       let wOt = 0;
@@ -870,7 +856,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
     }
 
     // Any attendances without a selected_wing (General / Unassigned)
-    const unassignedAtts = attendances.filter((att) => !matchedIds.has(att._id.toString()));
+    const unassignedAtts = wingBuckets.get('__unassigned__') || [];
     if (unassignedAtts.length > 0) {
       const uGuards = new Set<string>();
       let uOt = 0;
@@ -1131,11 +1117,6 @@ router.get('/supervisors-monthly', asyncHandler(async (req: Request, res: Respon
     supFilter._id = new mongoose.Types.ObjectId(supervisorId);
   }
 
-  const supervisors = await Supervisor.find(supFilter)
-    .populate<{ agency_id: any }>('agency_id', 'name phone email logo_url')
-    .sort({ full_name: 1 })
-    .lean();
-
   const visitMatch: any = {
     $or: [
       { visit_date: { $gte: startDate, $lte: endDate } },
@@ -1149,10 +1130,18 @@ router.get('/supervisors-monthly', asyncHandler(async (req: Request, res: Respon
     visitMatch.supervisor_id = new mongoose.Types.ObjectId(supervisorId);
   }
 
-  const visits = await SupervisorVisit.find(visitMatch)
-    .populate<{ society_id: any }>('society_id', 'name address')
-    .sort({ visit_time: 1 })
-    .lean();
+  const [supervisors, visits] = await Promise.all([
+    Supervisor.find(supFilter)
+      .select('-face_descriptor')
+      .populate<{ agency_id: any }>('agency_id', 'name phone email logo_url')
+      .sort({ full_name: 1 })
+      .lean(),
+    SupervisorVisit.find(visitMatch)
+      .select('-selfie_url')
+      .populate<{ society_id: any }>('society_id', 'name address')
+      .sort({ visit_time: 1 })
+      .lean(),
+  ]);
 
   // Group visits by supervisor_id and day of month
   const visitsBySup: Record<string, typeof visits> = {};

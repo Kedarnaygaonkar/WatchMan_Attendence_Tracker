@@ -41,6 +41,7 @@ const deliveryVisitSchema = new Schema<IDeliveryVisit>(
 deliveryVisitSchema.plugin(toJSON);
 
 // Indexes for quick lookup
+deliveryVisitSchema.index({ agency_id: 1, check_in_time: -1 });
 deliveryVisitSchema.index({ agency_id: 1, visit_date: -1 });
 deliveryVisitSchema.index({ society_id: 1, visit_date: -1 });
 deliveryVisitSchema.index({ gate_token: 1 });

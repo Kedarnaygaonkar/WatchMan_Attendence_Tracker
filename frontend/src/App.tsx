@@ -1,30 +1,37 @@
+import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from './stores/authStore';
 
-// Auth
+// Auth & Layout (lightweight, kept eager)
 import LoginPage from './pages/auth/LoginPage';
-
-// Public QR Scan page (no auth required)
-import ScanPage from './pages/scan/ScanPage';
-import SupervisorScanPage from './pages/scan/SupervisorScanPage';
-
-// Agency / Super Admin pages
 import AgencyLayout from './pages/agency/AgencyLayout';
-import AgencyDashboard from './pages/agency/AgencyDashboard';
-import AgenciesPage from './pages/agency/AgenciesPage';
-import SocietiesPage from './pages/agency/SocietiesPage';
-import WatchmenPage from './pages/agency/WatchmenPage';
-import SupervisorsPage from './pages/agency/SupervisorsPage';
-import ShiftsPage from './pages/agency/ShiftsPage';
-import AssignmentsPage from './pages/agency/AssignmentsPage';
-import AttendancePage from './pages/agency/AttendancePage';
-import ReplacementsPage from './pages/agency/ReplacementsPage';
-import ReportsPage from './pages/agency/ReportsPage';
-import GatesPage from './pages/agency/GatesPage';
-import DeliveryPage from './pages/agency/DeliveryPage';
-import ExpensesPage from './pages/agency/ExpensesPage';
+
+// Route-level code splitting so mobile QR scans & initial load stay fast
+const ScanPage = lazy(() => import('./pages/scan/ScanPage'));
+const SupervisorScanPage = lazy(() => import('./pages/scan/SupervisorScanPage'));
+const AgencyDashboard = lazy(() => import('./pages/agency/AgencyDashboard'));
+const AgenciesPage = lazy(() => import('./pages/agency/AgenciesPage'));
+const SocietiesPage = lazy(() => import('./pages/agency/SocietiesPage'));
+const WatchmenPage = lazy(() => import('./pages/agency/WatchmenPage'));
+const SupervisorsPage = lazy(() => import('./pages/agency/SupervisorsPage'));
+const ShiftsPage = lazy(() => import('./pages/agency/ShiftsPage'));
+const AssignmentsPage = lazy(() => import('./pages/agency/AssignmentsPage'));
+const AttendancePage = lazy(() => import('./pages/agency/AttendancePage'));
+const ReplacementsPage = lazy(() => import('./pages/agency/ReplacementsPage'));
+const ReportsPage = lazy(() => import('./pages/agency/ReportsPage'));
+const GatesPage = lazy(() => import('./pages/agency/GatesPage'));
+const DeliveryPage = lazy(() => import('./pages/agency/DeliveryPage'));
+const ExpensesPage = lazy(() => import('./pages/agency/ExpensesPage'));
+
+function PageLoader() {
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center">
+      <div className="w-8 h-8 border-4 border-brand-500 border-t-transparent rounded-full animate-spin" />
+    </div>
+  );
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -73,7 +80,8 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <Routes>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
           {/* Root redirect */}
           <Route path="/" element={<RoleRedirect />} />
 
@@ -141,7 +149,8 @@ export default function App() {
 
           {/* 404 */}
           <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+          </Routes>
+        </Suspense>
       </BrowserRouter>
 
       <Toaster
