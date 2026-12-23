@@ -21,11 +21,13 @@ router.get(
     if (!gate) throw new AppError('Invalid or expired QR code', 404);
 
     const society = gate.society_id as any;
-    const shifts = await Shift.find({
+    const shifts = (await Shift.find({
       agency_id: gate.agency_id,
       is_active: true,
       shift_type: { $ne: 'overtime' },
-    }).lean();
+    }).lean()).filter(
+      (s) => !s.name?.toLowerCase().includes('overtime') && Boolean(s.start_time || s.end_time)
+    );
     const agency = await Agency.findById(gate.agency_id).lean();
 
     res.json({
@@ -173,8 +175,6 @@ const checkinSchema = z.object({
   face_match_score: z.number().optional(),
   selected_gate: z.string().optional(),
   selected_wing: z.string().optional(),
-  has_overtime: z.boolean().optional(),
-  overtime_hours: z.number().min(0).max(24).optional(),
 });
 
 router.post(
@@ -183,7 +183,7 @@ router.post(
     const parse = checkinSchema.safeParse(req.body);
     if (!parse.success) throw new AppError('Invalid data', 400);
 
-    const { employee_id, gate_token, shift_id, selfie_url, latitude, longitude, gps_accuracy, face_verified, face_match_score, selected_gate, selected_wing, has_overtime, overtime_hours } = parse.data;
+    const { employee_id, gate_token, shift_id, selfie_url, latitude, longitude, gps_accuracy, face_verified, face_match_score, selected_gate, selected_wing } = parse.data;
 
     const gate = await Gate.findOne({ qr_token: gate_token, is_active: true })
       .populate<{ society_id: any }>('society_id', 'latitude longitude geofence_radius')
@@ -261,8 +261,8 @@ router.post(
       face_match_score: face_match_score ?? undefined,
       selected_gate: selected_gate ?? undefined,
       selected_wing: selected_wing ?? undefined,
-      has_overtime: Boolean(has_overtime && (overtime_hours ?? 0) > 0),
-      overtime_hours: has_overtime ? Number(overtime_hours || 0) : 0,
+      has_overtime: false,
+      overtime_hours: 0,
       status: isLate ? 'late' : 'present',
       verification_status: face_verified === false ? 'review_required' : 'verified',
       gps_flags: [],
@@ -296,6 +296,8 @@ const checkoutSchema = z.object({
   gps_accuracy: z.number().optional(),
   face_verified: z.boolean().optional(),
   face_match_score: z.number().optional(),
+  has_overtime: z.boolean().optional(),
+  overtime_hours: z.number().min(0).max(24).optional(),
 });
 
 router.post(
@@ -304,7 +306,7 @@ router.post(
     const parse = checkoutSchema.safeParse(req.body);
     if (!parse.success) throw new AppError('Invalid data', 400);
 
-    const { employee_id, gate_token, selfie_url, latitude, longitude, gps_accuracy, face_verified, face_match_score } = parse.data;
+    const { employee_id, gate_token, selfie_url, latitude, longitude, gps_accuracy, face_verified, face_match_score, has_overtime, overtime_hours } = parse.data;
 
     const gate = await Gate.findOne({ qr_token: gate_token, is_active: true })
       .populate<{ society_id: any }>('society_id', 'latitude longitude geofence_radius')
@@ -347,11 +349,16 @@ router.post(
     const durationMinutes = Math.round(durationMs / 60000);
     const uploadedCheckoutSelfieUrl = await uploadBase64Image(selfie_url, 'watchman-selfies', `${watchman.employee_id}-out`);
 
+    const finalHasOvertime = Boolean(has_overtime && (overtime_hours ?? 0) > 0);
+    const finalOvertimeHours = finalHasOvertime ? Number(overtime_hours || 0) : 0;
+
     record.set('check_out_time', now);
     record.set('check_out_selfie_url', uploadedCheckoutSelfieUrl || null);
     record.set('check_out_latitude', latitude || null);
     record.set('check_out_longitude', longitude || null);
     record.set('duration_minutes', durationMinutes);
+    record.set('has_overtime', finalHasOvertime);
+    record.set('overtime_hours', finalOvertimeHours);
     if (face_verified !== undefined) record.set('face_verified', face_verified);
     if (face_match_score !== undefined) record.set('face_match_score', face_match_score);
     
@@ -379,16 +386,19 @@ router.post(
 
     const hours = Math.floor(durationMinutes / 60);
     const mins = durationMinutes % 60;
+    const overtimeText = finalHasOvertime ? ` • Overtime: ${finalOvertimeHours}h` : '';
 
     res.json({
       success: true,
-      message: `Checked out successfully! Shift duration: ${hours}h ${mins}m`,
+      message: `Checked out successfully! Shift duration: ${hours}h ${mins}m${overtimeText}`,
       data: {
         attendance_id: record._id,
         watchman_name: watchman.full_name,
         check_in_time: record.check_in_time,
         check_out_time: now,
         duration_minutes: durationMinutes,
+        has_overtime: finalHasOvertime,
+        overtime_hours: finalOvertimeHours,
       },
     });
   })

@@ -348,6 +348,8 @@ export default function ScanPage() {
 
   async function handleLookup() {
     if (!employeeId.trim()) return;
+    setHasOvertime(false);
+    setOvertimeHours(2);
     setStep('loading');
     try {
       const r = await axios.post(`${API}/scan/lookup`, { employee_id: employeeId.trim(), gate_token: token });
@@ -472,6 +474,7 @@ export default function ScanPage() {
         body.shift_id = selectedShiftId;
         if (selectedGate) body.selected_gate = selectedGate;
         if (selectedWing) body.selected_wing = selectedWing;
+      } else {
         body.has_overtime = hasOvertime;
         body.overtime_hours = hasOvertime ? overtimeHours : 0;
       }
@@ -857,83 +860,6 @@ export default function ScanPage() {
                   </div>
                 </div>
 
-                {/* Overtime Section (Watchman selects Yes/No + Hours) */}
-                <div className="mb-2 pt-1.5 border-t border-gray-100">
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <label className="text-[#1a2a5e] text-xs font-bold flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-emerald-600" />
-                      {t.overtime_question}
-                    </label>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setHasOvertime(false)}
-                        className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-all ${
-                          !hasOvertime
-                            ? 'border-[#1a2a5e] bg-[#1a2a5e] text-white'
-                            : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300'
-                        }`}
-                      >
-                        {t.no}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHasOvertime(true);
-                          if (!overtimeHours || overtimeHours < 1) setOvertimeHours(2);
-                        }}
-                        className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-all ${
-                          hasOvertime
-                            ? 'border-emerald-600 bg-emerald-600 text-white'
-                            : 'border-gray-200 bg-white text-gray-600 hover:border-emerald-300'
-                        }`}
-                      >
-                        {t.yes}
-                      </button>
-                    </div>
-                  </div>
-
-                  {hasOvertime && (
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold text-emerald-900">
-                          {t.select_overtime_hours}
-                        </span>
-                        <span className="text-[10px] font-black text-emerald-700 bg-white px-2 py-0.5 rounded border border-emerald-200">
-                          {overtimeHours} {t.hrs}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        {[1, 2, 3, 4, 6, 8].map((h) => (
-                          <button
-                            key={h}
-                            type="button"
-                            onClick={() => setOvertimeHours(h)}
-                            className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-all ${
-                              overtimeHours === h
-                                ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
-                                : 'bg-white border-emerald-200 text-emerald-900 hover:border-emerald-400'
-                            }`}
-                          >
-                            {h}h
-                          </button>
-                        ))}
-                        <input
-                          type="number"
-                          min={1}
-                          max={24}
-                          value={overtimeHours}
-                          onChange={(e) => {
-                            const v = Math.max(1, Math.min(24, parseInt(e.target.value) || 1));
-                            setOvertimeHours(v);
-                          }}
-                          className="w-12 ml-auto py-0.5 px-1.5 text-center rounded-md border border-emerald-300 bg-white text-[#1a2a5e] text-xs font-bold focus:outline-none focus:border-emerald-600"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
                 <div className="pt-0.5">
                   <button
                     onClick={async () => { await startCamera(); setStep('take_photo'); }}
@@ -978,10 +904,87 @@ export default function ScanPage() {
                   {t.checked_in_at}{new Date(existingRecord.check_in_time).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })}
                 </div>
               )}
-              <div className="h-[36vh] min-h-[240px] max-h-[320px] aspect-[3/4] mx-auto rounded-xl overflow-hidden bg-slate-900 relative border-2 border-white/70 shadow-lg">
+              <div className={`${mode === 'checkout' ? 'h-[30vh] min-h-[200px] max-h-[260px]' : 'h-[36vh] min-h-[240px] max-h-[320px]'} aspect-[3/4] mx-auto rounded-xl overflow-hidden bg-slate-900 relative border-2 border-white/70 shadow-lg`}>
                 <video ref={videoCallbackRef} autoPlay playsInline muted className="w-full h-full object-cover scale-x-[-1]" />
               </div>
               <canvas ref={canvasRef} className="hidden" />
+              {mode === 'checkout' && (
+                <div className="bg-white/95 backdrop-blur-xl border border-white rounded-xl p-2.5 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[#1a2a5e] text-xs font-bold flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-emerald-600" />
+                      {t.overtime_question}
+                    </label>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setHasOvertime(false)}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                          !hasOvertime
+                            ? 'border-[#1a2a5e] bg-[#1a2a5e] text-white'
+                            : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300'
+                        }`}
+                      >
+                        {t.no}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHasOvertime(true);
+                          if (!overtimeHours || overtimeHours < 1) setOvertimeHours(2);
+                        }}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                          hasOvertime
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-gray-200 bg-white text-gray-600 hover:border-emerald-300'
+                        }`}
+                      >
+                        {t.yes}
+                      </button>
+                    </div>
+                  </div>
+
+                  {hasOvertime && (
+                    <div className="mt-2 bg-emerald-50 border border-emerald-200 rounded-xl p-2 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-bold text-emerald-900">
+                          {t.select_overtime_hours}
+                        </span>
+                        <span className="text-[10px] font-black text-emerald-700 bg-white px-2 py-0.5 rounded border border-emerald-200">
+                          {overtimeHours} {t.hrs}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {[1, 2, 3, 4, 6, 8].map((h) => (
+                          <button
+                            key={h}
+                            type="button"
+                            onClick={() => setOvertimeHours(h)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-all ${
+                              overtimeHours === h
+                                ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                                : 'bg-white border-emerald-200 text-emerald-900 hover:border-emerald-400'
+                            }`}
+                          >
+                            {h}h
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={1}
+                          max={24}
+                          value={overtimeHours}
+                          onChange={(e) => {
+                            const v = Math.max(1, Math.min(24, parseInt(e.target.value) || 1));
+                            setOvertimeHours(v);
+                          }}
+                          className="w-12 ml-auto py-0.5 px-1.5 text-center rounded-md border border-emerald-300 bg-white text-[#1a2a5e] text-xs font-bold focus:outline-none focus:border-emerald-600"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <button onClick={capturePhoto} className={`w-full py-3.5 rounded-xl font-bold flex items-center justify-center gap-2 text-white shadow-md transition-all text-sm sm:text-base ${mode === 'checkin' ? 'bg-[#16a34a] hover:bg-[#15803d]' : 'bg-warning-600 hover:bg-warning-500'}`}>
                 {mode === 'checkin' ? <><LogIn className="w-4 h-4" /> {t.mark_checkin}</> : <><LogOut className="w-4 h-4" /> {t.mark_checkout}</>}
               </button>
