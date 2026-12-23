@@ -329,6 +329,7 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
     attendanceRecords.forEach((att: any) => {
       const d = new Date(att.attendance_date);
       const dateKey = d.toISOString().split('T')[0];
+      const recOt = Number(att.overtime_hours || 0);
 
       if (!presentDatesMap.has(dateKey)) {
         const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -345,15 +346,22 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
           checkInTime: att.check_in_time ? new Date(att.check_in_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Verified',
           checkOutTime: att.check_out_time ? new Date(att.check_out_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Active',
           durationMinutes: att.duration_minutes || null,
+          overtimeHours: recOt,
+          hasOvertime: recOt > 0 || Boolean(att.has_overtime),
           status: att.status,
           verificationStatus: att.verification_status,
         });
+      } else if (recOt > 0) {
+        const existing = presentDatesMap.get(dateKey);
+        existing.overtimeHours += recOt;
+        existing.hasOvertime = true;
       }
     });
 
     const presentDates = Array.from(presentDatesMap.values()).sort((a, b) => a.date.localeCompare(b.date));
     const presentDaysCount = presentDates.length;
     const absentDaysCount = Math.max(0, totalDaysInRange - presentDaysCount);
+    const totalOvertimeHours = presentDates.reduce((sum, d) => sum + (Number(d.overtimeHours) || 0), 0);
 
     // 2. Fetch expenses / deductions for this watchman during this date range
     const expenses = await Expense.find({
@@ -430,7 +438,14 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
       ? Math.round((baseMonthlyWage / totalDaysInRange) * presentDaysCount)
       : Math.round(presentDaysCount * (baseMonthlyWage / 30));
 
-    const grossSalary = earnedBasicWage + totalAllowances;
+    const otRateOverride = req.query.otRateOverride as string | undefined;
+    const effectiveHourlyRate =
+      otRateOverride !== undefined && otRateOverride !== '' && !isNaN(Number(otRateOverride))
+        ? Math.max(0, Math.round(Number(otRateOverride) * 100) / 100)
+        : Math.round((effectiveDailyRate / 8) * 100) / 100;
+    const overtimePay = Math.round(totalOvertimeHours * effectiveHourlyRate);
+
+    const grossSalary = earnedBasicWage + overtimePay + totalAllowances;
     const netSalary = Math.max(0, grossSalary - totalDeductions);
 
     // Fetch active assignment for designated society
@@ -489,6 +504,7 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
           totalDays: totalDaysInRange,
           presentDaysCount,
           absentDaysCount,
+          totalOvertimeHours,
           attendanceRate: totalDaysInRange > 0 ? Math.round((presentDaysCount / totalDaysInRange) * 100) : 0,
         },
         presentDates, // Explicitly list all present dates!
@@ -496,6 +512,9 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
           monthlyWageRate: baseMonthlyWage,
           effectiveDailyRate,
           dailyWageRate: Math.round(effectiveDailyRate),
+          effectiveHourlyRate,
+          totalOvertimeHours,
+          overtimePay,
           earnedBasicWage,
           totalAllowances,
           grossSalary,
@@ -511,6 +530,7 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
           },
           earnings: {
             basicWage: earnedBasicWage,
+            overtimePay,
             totalAllowances,
             items: itemizedEarnings,
           },

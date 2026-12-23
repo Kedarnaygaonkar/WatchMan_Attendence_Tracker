@@ -130,6 +130,8 @@ router.get('/daily', asyncHandler(async (req: Request, res: Response) => {
         check_in_time: { $ifNull: ['$attendances.check_in_time', null] },
         check_out_time: { $ifNull: ['$attendances.check_out_time', null] },
         duration_minutes: { $ifNull: ['$attendances.duration_minutes', null] },
+        has_overtime: { $ifNull: ['$attendances.has_overtime', false] },
+        overtime_hours: { $ifNull: ['$attendances.overtime_hours', 0] },
         verification_status: { $ifNull: ['$attendances.verification_status', null] },
         is_offline_sync: { $ifNull: ['$attendances.is_offline_sync', false] },
         final_status: { $ifNull: ['$attendances.status', 'absent'] },
@@ -202,6 +204,7 @@ router.get('/monthly', asyncHandler(async (req: Request, res: Response) => {
           days_present: { $sum: { $cond: [{ $eq: ['$status', 'present'] }, 1, 0] } },
           days_late: { $sum: { $cond: [{ $eq: ['$status', 'late'] }, 1, 0] } },
           days_absent: { $sum: { $cond: [{ $eq: ['$status', 'absent'] }, 1, 0] } },
+          overtime_hours: { $sum: { $ifNull: ['$overtime_hours', 0] } },
           suspicious_count: {
             $sum: {
               $cond: [{ $in: ['$verification_status', ['suspicious', 'review_required']] }, 1, 0],
@@ -228,6 +231,7 @@ router.get('/monthly', asyncHandler(async (req: Request, res: Response) => {
       days_present: st?.days_present || 0,
       days_late: st?.days_late || 0,
       days_absent: st?.days_absent || 0,
+      overtime_hours: st?.overtime_hours || 0,
       suspicious_count: st?.suspicious_count || 0,
       total_records: st?.total_records || 0,
     };
@@ -450,6 +454,7 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
         watchman_id: 1, watchman_name: 1, employee_id: 1, phone: 1, shift_name: 1,
         day: 1, status: 1,
         selected_gate: 1, selected_wing: 1, watchman_wing: 1,
+        has_overtime: 1, overtime_hours: 1,
       },
     },
     { $sort: { day: 1 } },
@@ -484,6 +489,7 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
     phone: string;
     shift_name: string;
     days_attended: number;
+    overtime_hours: number;
     wings: string[];
     gates: string[];
     wing_counts: Record<string, number>;
@@ -495,6 +501,7 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
   const watchmenMap: Record<string, WatchmanAggItem> = {};
   const wingsMap: Record<string, Record<number, string | boolean>> = {};
   const gatesMap: Record<string, Record<number, string | boolean>> = {};
+  let totalOvertimeHours = 0;
 
   if (targetSociety) {
     for (const w of targetSociety.wings || []) {
@@ -516,6 +523,7 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
         phone: r.phone,
         shift_name: r.shift_name,
         days_attended: 0,
+        overtime_hours: 0,
         wings: [],
         gates: [],
         wing_counts: {},
@@ -526,6 +534,11 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
     }
 
     const wm = watchmenMap[wid];
+    const recOt = Number(r.overtime_hours || 0);
+    if (recOt > 0) {
+      wm.overtime_hours += recOt;
+      totalOvertimeHours += recOt;
+    }
     const isNewDay = !wm.seenDays.has(r.day);
     if (isNewDay) {
       wm.seenDays.add(r.day);
@@ -602,6 +615,7 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
     success: true,
     year, month,
     daysInMonth,
+    totalOvertimeHours,
     society: targetSociety ? {
       id: targetSociety._id.toString(),
       name: targetSociety.name,
@@ -623,6 +637,7 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
         phone: wm.phone,
         shift_name: wm.shift_name,
         days_attended: wm.days_attended,
+        overtime_hours: wm.overtime_hours,
         wings: wm.wings,
         gates: wm.gates,
         wing_counts: wm.wing_counts,
@@ -693,6 +708,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
   const month = parseInt(req.query.month as string) || new Date().getMonth() + 1;
   const wing = ((req.query.wing as string) || 'all').trim();
   const customRate = req.query.rate_per_month ? parseFloat(req.query.rate_per_month as string) : undefined;
+  const customPerHrRate = req.query.per_hr_rate ? parseFloat(req.query.per_hr_rate as string) : undefined;
   const customQuantity = req.query.quantity ? parseInt(req.query.quantity as string) : undefined;
   const customTotalDays = req.query.total_days ? parseInt(req.query.total_days as string) : undefined;
 
@@ -777,12 +793,11 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
     : 23000;
 
   const perDayRate = Math.round((ratePerMonth / daysInMonth) * 100) / 100;
-  const totalAmount = Math.round((totalDays * perDayRate) * 100) / 100;
-  const subTotalA = totalAmount;
-  const subTotalB = totalAmount;
-  const roundedTotal = Math.round(totalAmount);
-  const roundOff = Math.round((roundedTotal - totalAmount) * 100) / 100;
+  const perHrRate = customPerHrRate !== undefined && !isNaN(customPerHrRate) && customPerHrRate >= 0
+    ? Math.round(customPerHrRate * 100) / 100
+    : Math.round((perDayRate / 8) * 100) / 100;
   const totalOtHours = attendances.reduce((acc, att) => acc + Number((att as any).overtime_hours || 0), 0);
+  const singleTotalAmount = Math.round(((totalDays * perDayRate) + (totalOtHours * perHrRate)) * 100) / 100;
 
   // Build wing-wise breakdown for the main society bill (when wing === 'all')
   interface WingBillItem {
@@ -840,7 +855,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
       const wDays = wAtts.length > 0
         ? wAtts.length
         : (attendances.length === 0 ? wQty * (daysInMonth >= 30 ? 28 : daysInMonth) : 0);
-      const wAmount = Math.round((wDays * perDayRate) * 100) / 100;
+      const wAmount = Math.round(((wDays * perDayRate) + (wOt * perHrRate)) * 100) / 100;
 
       wingBreakdown.push({
         wing: wName,
@@ -848,7 +863,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
         quantity: wQty,
         ratePerMonth,
         perDayRate,
-        perHrRate: 0,
+        perHrRate,
         otHours: wOt,
         totalDays: wDays,
         totalAmount: wAmount,
@@ -871,13 +886,21 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
         quantity: uGuards.size,
         ratePerMonth,
         perDayRate,
-        perHrRate: 0,
+        perHrRate,
         otHours: uOt,
         totalDays: uDays,
-        totalAmount: Math.round((uDays * perDayRate) * 100) / 100,
+        totalAmount: Math.round(((uDays * perDayRate) + (uOt * perHrRate)) * 100) / 100,
       });
     }
   }
+
+  const totalAmount = wingBreakdown.length > 0
+    ? Math.round(wingBreakdown.reduce((s, wb) => s + wb.totalAmount, 0) * 100) / 100
+    : singleTotalAmount;
+  const subTotalA = totalAmount;
+  const subTotalB = totalAmount;
+  const roundedTotal = Math.round(totalAmount);
+  const roundOff = Math.round((roundedTotal - totalAmount) * 100) / 100;
 
   // Month formatting
   const monthDate = new Date(year, month - 1, 1);
@@ -928,7 +951,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
         quantity,
         ratePerMonth,
         perDayRate,
-        perHrRate: 0,
+        perHrRate,
         otHours: totalOtHours,
         totalDays,
         subTotalA,
@@ -1041,6 +1064,8 @@ router.get('/watchman-journey', asyncHandler(async (req: Request, res: Response)
         check_in_time: rec.check_in_time,
         check_out_time: rec.check_out_time,
         duration_minutes: rec.duration_minutes,
+        has_overtime: rec.has_overtime || false,
+        overtime_hours: Number(rec.overtime_hours || 0),
         verification_status: rec.verification_status,
         attendance_id: rec._id?.toString(),
       });
@@ -1059,6 +1084,8 @@ router.get('/watchman-journey', asyncHandler(async (req: Request, res: Response)
           check_in_time: null,
           check_out_time: null,
           duration_minutes: null,
+          has_overtime: false,
+          overtime_hours: 0,
           verification_status: null,
           attendance_id: null,
         });
@@ -1082,12 +1109,13 @@ router.get('/watchman-journey', asyncHandler(async (req: Request, res: Response)
   const presentDays = journey.filter(d => d.status === 'present').length;
   const lateDays = journey.filter(d => d.status === 'late').length;
   const absentDays = journey.filter(d => d.status === 'absent').length;
+  const totalOvertimeHours = journey.reduce((sum, d) => sum + Number(d.overtime_hours || 0), 0);
 
   res.json({
     success: true,
     watchman,
     data: journey,
-    stats: { totalDays, presentDays, lateDays, absentDays },
+    stats: { totalDays, presentDays, lateDays, absentDays, totalOvertimeHours },
     startDate: startDate.toISOString().split('T')[0],
     endDate: endDate.toISOString().split('T')[0],
   });

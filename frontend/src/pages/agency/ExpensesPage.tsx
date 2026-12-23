@@ -165,8 +165,9 @@ export default function ExpensesPage() {
   const [formNotes, setFormNotes] = useState('');
   const [formUpdateMonthlyWage, setFormUpdateMonthlyWage] = useState(false);
 
-  // Salary Slip State (Monthly Wage Override)
+  // Salary Slip State (Monthly Wage & OT Rate Overrides)
   const [slipWageOverride, setSlipWageOverride] = useState<string>('');
+  const [slipOtRateOverride, setSlipOtRateOverride] = useState<string>('');
 
   // ── Fetch Agencies (for Super Admin) ──────────────────────────────────
   const { data: agencies = [] } = useQuery<AgencyOption[]>({
@@ -232,7 +233,7 @@ export default function ExpensesPage() {
     isLoading: slipLoading,
     refetch: refetchSlip,
   } = useQuery({
-    queryKey: ['salary-slip', selectedWatchmanId, startDate, endDate, slipWageOverride],
+    queryKey: ['salary-slip', selectedWatchmanId, startDate, endDate, slipWageOverride, slipOtRateOverride],
     queryFn: async () => {
       if (!selectedWatchmanId) return null;
       const params: any = {
@@ -241,6 +242,7 @@ export default function ExpensesPage() {
         endDate,
       };
       if (slipWageOverride) params.monthlyWageOverride = slipWageOverride;
+      if (slipOtRateOverride) params.otRateOverride = slipOtRateOverride;
 
       const res = await api.get('/expenses/salary-slip', { params });
       return res.data?.data || null;
@@ -1286,7 +1288,17 @@ export default function ExpensesPage() {
                       placeholder={String(salarySlipData.financials?.monthlyWageRate || salarySlipData.watchman?.monthly_wage || 15000)}
                       value={slipWageOverride}
                       onChange={(e) => setSlipWageOverride(e.target.value)}
-                      className="w-28 px-2.5 py-1.5 bg-surface-900 border border-surface-700 rounded-xl text-slate-100 text-xs font-mono font-bold focus:outline-none focus:border-brand-500"
+                      className="w-24 px-2.5 py-1.5 bg-surface-900 border border-surface-700 rounded-xl text-slate-100 text-xs font-mono font-bold focus:outline-none focus:border-brand-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs text-slate-400">OT Rate (₹/hr):</span>
+                    <input
+                      type="number"
+                      placeholder={String(salarySlipData.financials?.effectiveHourlyRate || '')}
+                      value={slipOtRateOverride}
+                      onChange={(e) => setSlipOtRateOverride(e.target.value)}
+                      className="w-20 px-2.5 py-1.5 bg-surface-900 border border-surface-700 rounded-xl text-slate-100 text-xs font-mono font-bold focus:outline-none focus:border-emerald-500"
                     />
                   </div>
 
@@ -1526,6 +1538,11 @@ export default function ExpensesPage() {
                     <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-950 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-600 font-bold shadow-sm">
                       Absent / Off: {salarySlipData.attendanceSummary?.absentDaysCount} Days
                     </span>
+                    {(salarySlipData.attendanceSummary?.totalOvertimeHours ?? 0) > 0 && (
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white border border-emerald-700 font-bold shadow-sm">
+                        OT: {salarySlipData.attendanceSummary.totalOvertimeHours} hrs
+                      </span>
+                    )}
                     <span className="text-slate-400">
                       Attendance: <strong>{salarySlipData.attendanceSummary?.attendanceRate}%</strong>
                     </span>
@@ -1559,9 +1576,15 @@ export default function ExpensesPage() {
                           <div className="text-[11px] text-slate-400 mt-1 truncate">
                             {item.societyName}
                           </div>
-                          <div className="text-[10px] text-slate-500 mt-0.5 flex items-center justify-between">
+                          <div className="text-[10px] text-slate-500 mt-0.5 flex items-center justify-between gap-1">
                             <span>In: {item.checkInTime}</span>
-                            <span className="text-emerald-400 font-semibold">✓</span>
+                            {item.overtimeHours > 0 ? (
+                              <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white font-bold">
+                                +{item.overtimeHours}h OT
+                              </span>
+                            ) : (
+                              <span className="text-emerald-400 font-semibold">✓</span>
+                            )}
                           </div>
                         </div>
                       ))}
@@ -1599,6 +1622,20 @@ export default function ExpensesPage() {
                           ₹{salarySlipData.financials?.earnedBasicWage.toLocaleString('en-IN')}
                         </span>
                       </div>
+
+                      {((salarySlipData.financials?.totalOvertimeHours ?? 0) > 0 || (salarySlipData.financials?.overtimePay ?? 0) > 0) && (
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="font-semibold text-emerald-400">Overtime Pay</p>
+                            <p className="text-xs text-slate-400">
+                              {salarySlipData.financials?.totalOvertimeHours} hrs × ₹{salarySlipData.financials?.effectiveHourlyRate}/hr
+                            </p>
+                          </div>
+                          <span className="font-mono font-bold text-emerald-400">
+                            +₹{(salarySlipData.financials?.overtimePay || 0).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      )}
 
                       {salarySlipData.financials?.earnings?.items?.map((item: any) => (
                         <div key={item.id} className="flex items-center justify-between text-xs">
@@ -2225,6 +2262,16 @@ export default function ExpensesPage() {
                                 ₹{salarySlipData.financials?.effectiveDailyRate || salarySlipData.financials?.dailyWageRate}
                               </span>
                             </div>
+                            {((salarySlipData.financials?.totalOvertimeHours ?? 0) > 0 || (salarySlipData.financials?.overtimePay ?? 0) > 0) && (
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-black" style={{ color: '#000000' }}>
+                                  Overtime Pay ({salarySlipData.financials?.totalOvertimeHours} hrs @ ₹{salarySlipData.financials?.effectiveHourlyRate}/hr)
+                                </span>
+                                <span className="font-mono font-black text-black" style={{ color: '#000000' }}>
+                                  ₹{(salarySlipData.financials?.overtimePay || 0).toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                            )}
                             {salarySlipData.financials?.earnings?.items?.map((item: any) => (
                               <div key={item.id} className="flex items-center justify-between">
                                 <span className="font-semibold text-black" style={{ color: '#000000' }}>{item.title}</span>
@@ -2323,7 +2370,7 @@ export default function ExpensesPage() {
                         className="px-2 py-0.5 border border-black rounded text-[11px] font-mono font-black text-black bg-white shadow-none"
                         style={{ color: '#000000', borderColor: '#000000', backgroundColor: '#ffffff' }}
                       >
-                        {d.date.split('-')[2]} {['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][parseInt(d.date.split('-')[1])-1]} ({d.dayOfWeek})
+                        {d.date.split('-')[2]} {['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][parseInt(d.date.split('-')[1])-1]} ({d.dayOfWeek}){d.overtimeHours > 0 ? ` +${d.overtimeHours}h OT` : ''}
                       </span>
                     ))}
                   </div>

@@ -107,13 +107,14 @@ interface DailyRecord {
   watchman_id: string; full_name: string; employee_id: string;
   society_name: string; shift_name: string; final_status: string;
   check_in_time: string | null; check_out_time: string | null;
-  duration_minutes: number | null; verification_status: string | null; is_offline_sync: boolean;
+  duration_minutes: number | null; has_overtime?: boolean; overtime_hours?: number;
+  verification_status: string | null; is_offline_sync: boolean;
 }
 
 interface MonthlyRecord {
   watchman_id: string; full_name: string; employee_id: string;
   days_present: number; days_late: number; days_absent: number;
-  suspicious_count: number; total_records: number;
+  overtime_hours?: number; suspicious_count: number; total_records: number;
 }
 
 interface SuspiciousRecord {
@@ -127,11 +128,11 @@ interface JourneyDay {
   society_name: string | null; shift_name: string | null;
   start_time: string | null; end_time: string | null;
   check_in_time: string | null; check_out_time: string | null;
-  duration_minutes: number | null; verification_status: string | null;
-  attendance_id: string | null;
+  duration_minutes: number | null; has_overtime?: boolean; overtime_hours?: number;
+  verification_status: string | null; attendance_id: string | null;
 }
 
-interface JourneyStats { totalDays: number; presentDays: number; lateDays: number; absentDays: number; }
+interface JourneyStats { totalDays: number; presentDays: number; lateDays: number; absentDays: number; totalOvertimeHours?: number; }
 
 interface CalendarWatchman {
   watchman_id: string;
@@ -140,6 +141,7 @@ interface CalendarWatchman {
   phone: string;
   shift_name: string;
   days_attended: number;
+  overtime_hours?: number;
   wings: string[];
   gates: string[];
   wing_counts?: Record<string, number>;
@@ -153,7 +155,7 @@ interface CalendarWatchman {
 }
 interface CalendarSection { name: string; days: (string | boolean | null)[]; }
 interface SocietyCalendarData {
-  year: number; month: number; daysInMonth: number;
+  year: number; month: number; daysInMonth: number; totalOvertimeHours?: number;
   society?: {
     id: string;
     name: string;
@@ -337,7 +339,8 @@ export default function ReportsPage() {
   const [invoiceDateOverride, setInvoiceDateOverride] = useState<string>('');
   const [invoicePoNumber, setInvoicePoNumber] = useState<string>('');
   const [invoiceParticulars, setInvoiceParticulars] = useState<string>('Security Guard');
-  const [invoiceOtHours, setInvoiceOtHours] = useState<string>('0');
+  const [invoiceOtHours, setInvoiceOtHours] = useState<string>('');
+  const [invoicePerHrRate, setInvoicePerHrRate] = useState<string>('');
   const [siteNameOverride, setSiteNameOverride] = useState<string>('');
   const [logoLoadFailed, setLogoLoadFailed] = useState<boolean>(false);
 
@@ -426,7 +429,8 @@ export default function ReportsPage() {
     setInvoiceDateOverride('');
     setInvoicePoNumber('');
     setInvoiceParticulars('Security Guard');
-    setInvoiceOtHours('0');
+    setInvoiceOtHours('');
+    setInvoicePerHrRate('');
     setSiteNameOverride('');
     setLogoLoadFailed(false);
     setBankName('HDFC Bank Ltd.');
@@ -504,39 +508,50 @@ export default function ReportsPage() {
     ? Math.round((effectiveRatePerMonth / currentDaysInMonth) * 100) / 100
     : 766.67;
 
+  const effectivePerHrRate = invoicePerHrRate !== '' && !isNaN(parseFloat(invoicePerHrRate))
+    ? Math.max(0, Math.round(parseFloat(invoicePerHrRate) * 100) / 100)
+    : Math.round((effectivePerDayRate / 8) * 100) / 100;
+
   const hasWingBreakdown =
     selectedWing === 'all' &&
     invoiceQuantityOverride === '' &&
     invoiceTotalDaysOverride === '' &&
     Boolean(billDataResponse?.invoice?.wingBreakdown?.length);
 
+  const effectiveSingleOtHours = invoiceOtHours !== '' && !isNaN(parseFloat(invoiceOtHours))
+    ? Math.max(0, parseFloat(invoiceOtHours))
+    : Number(billDataResponse?.invoice?.otHours || 0);
+
   const invoiceLineItems = hasWingBreakdown
-    ? billDataResponse!.invoice.wingBreakdown!.map((wb) => ({
-        particulars: `${invoiceParticulars} — ${wb.label}`,
-        quantity: wb.quantity,
-        ratePerMonth: effectiveRatePerMonth,
-        perDayRate: effectivePerDayRate,
-        perHrRate: wb.perHrRate || 0,
-        otHours: wb.otHours || 0,
-        totalDays: wb.totalDays,
-        totalAmount: Math.round(wb.totalDays * effectivePerDayRate * 100) / 100,
-      }))
+    ? billDataResponse!.invoice.wingBreakdown!.map((wb) => {
+        const rowOt = wb.otHours || 0;
+        const rowTotal = Math.round(((wb.totalDays * effectivePerDayRate) + (rowOt * effectivePerHrRate)) * 100) / 100;
+        return {
+          particulars: `${invoiceParticulars} — ${wb.label}`,
+          quantity: wb.quantity,
+          ratePerMonth: effectiveRatePerMonth,
+          perDayRate: effectivePerDayRate,
+          perHrRate: effectivePerHrRate,
+          otHours: rowOt,
+          totalDays: wb.totalDays,
+          totalAmount: rowTotal,
+        };
+      })
     : [
         {
           particulars: invoiceParticulars,
           quantity: effectiveQuantity,
           ratePerMonth: effectiveRatePerMonth,
           perDayRate: effectivePerDayRate,
-          perHrRate: 0,
-          otHours: Number(invoiceOtHours || billDataResponse?.invoice?.otHours || 0),
+          perHrRate: effectivePerHrRate,
+          otHours: effectiveSingleOtHours,
           totalDays: effectiveTotalDays,
-          totalAmount: Math.round(effectiveTotalDays * effectivePerDayRate * 100) / 100,
+          totalAmount: Math.round(((effectiveTotalDays * effectivePerDayRate) + (effectiveSingleOtHours * effectivePerHrRate)) * 100) / 100,
         },
       ];
 
-  const effectiveTotalAmount = hasWingBreakdown
-    ? Math.round(invoiceLineItems.reduce((sum, r) => sum + r.totalAmount, 0) * 100) / 100
-    : Math.round((effectiveTotalDays * effectivePerDayRate) * 100) / 100;
+  const effectiveTotalOtHours = Math.round(invoiceLineItems.reduce((sum, r) => sum + (Number(r.otHours) || 0), 0) * 100) / 100;
+  const effectiveTotalAmount = Math.round(invoiceLineItems.reduce((sum, r) => sum + r.totalAmount, 0) * 100) / 100;
   const effectiveSubTotalA = effectiveTotalAmount;
   const effectiveSubTotalB = effectiveTotalAmount;
   const effectiveRoundedTotal = Math.round(effectiveTotalAmount);
@@ -698,9 +713,12 @@ export default function ReportsPage() {
       'Quantity',
       'Rate / Month',
       'Per Day Rate',
+      'Per Hr Rate',
+      'OT Hrs',
       'Total Days',
+      'Line Amount',
       'Round Off',
-      'Total Amount',
+      'Grand Total',
       'Amount in Words',
       'Bank Name',
       'Account Name',
@@ -721,7 +739,10 @@ export default function ReportsPage() {
       item.quantity,
       item.ratePerMonth.toFixed(2),
       item.perDayRate.toFixed(2),
+      item.perHrRate.toFixed(2),
+      item.otHours,
       item.totalDays,
+      item.totalAmount.toFixed(2),
       effectiveRoundOff.toFixed(2),
       effectiveRoundedTotal.toFixed(2),
       effectiveAmountInWords,
@@ -746,21 +767,21 @@ export default function ReportsPage() {
 
   function exportDailyCSV() {
     if (!dailyData?.length) { toast.error('No daily data to export'); return; }
-    const headers = ['Guard Name','Employee ID','Society','Shift','Date','Check-In','Check-Out','Duration (min)','Status','Verification Status','Offline Sync'];
+    const headers = ['Guard Name','Employee ID','Society','Shift','Date','Check-In','Check-Out','Duration (min)','Overtime (hrs)','Status','Verification Status','Offline Sync'];
     const rows = dailyData.map((r) => [r.full_name,r.employee_id,r.society_name,r.shift_name,date,
       r.check_in_time ? new Date(r.check_in_time).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true}) : '',
       r.check_out_time ? new Date(r.check_out_time).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true}) : '',
-      r.duration_minutes ?? '',r.final_status,r.verification_status || '',r.is_offline_sync ? 'Yes' : 'No']);
+      r.duration_minutes ?? '',r.overtime_hours || 0,r.final_status,r.verification_status || '',r.is_offline_sync ? 'Yes' : 'No']);
     downloadCSV([headers, ...rows], `daily-attendance-${date}.csv`);
   }
 
   function exportMonthlyCSV() {
     if (!monthlyData?.length) { toast.error('No monthly data to export'); return; }
-    const headers = ['Guard Name','Employee ID','Present','Late','Absent','Suspicious Count','Total','Attendance %'];
+    const headers = ['Guard Name','Employee ID','Present','Late','Absent','Overtime (hrs)','Suspicious Count','Total','Attendance %'];
     const rows = monthlyData.map((r) => {
       const total = r.days_present + r.days_late + r.days_absent;
       const pct = total ? Math.round(((r.days_present + r.days_late) / total) * 100) : 0;
-      return [r.full_name,r.employee_id,r.days_present,r.days_late,r.days_absent,r.suspicious_count,total,`${pct}%`];
+      return [r.full_name,r.employee_id,r.days_present,r.days_late,r.days_absent,r.overtime_hours || 0,r.suspicious_count,total,`${pct}%`];
     });
     downloadCSV([headers, ...rows], `monthly-attendance-${year}-${month}.csv`);
   }
@@ -771,7 +792,7 @@ export default function ReportsPage() {
       return;
     }
     const selSociety = calendarData.society?.name || societies?.find(s => s.id === societyId)?.name || 'Society';
-    const headers = ['#', 'Guard ID', 'Watchman Name', 'Assigned Wings & Gates Breakdown', 'Phone', 'Assigned Shift', 'Present Days'];
+    const headers = ['#', 'Guard ID', 'Watchman Name', 'Assigned Wings & Gates Breakdown', 'Phone', 'Assigned Shift', 'Present Days', 'Overtime (hrs)'];
     const rows = calendarData.watchmen.map((w, idx) => {
       const breakdownStr = w.post_breakdown && w.post_breakdown.length > 0
         ? w.post_breakdown.map((pb: any) => `${pb.displayName || pb.name}: ${pb.days} days`).join('; ')
@@ -784,6 +805,7 @@ export default function ReportsPage() {
         w.phone || '',
         w.shift_name || 'Standard Day',
         w.days_attended,
+        w.overtime_hours || 0,
       ];
     });
     downloadCSV([headers, ...rows], `society-attendance-roster-${selSociety.replace(/[^a-zA-Z0-9]/g, '_')}-${year}-${month}.csv`);
@@ -958,11 +980,11 @@ export default function ReportsPage() {
   function exportJourneyCSV() {
     if (!journeyData?.records?.length) { toast.error('No journey data to export'); return; }
     const wm = journeyData.watchman;
-    const headers = ['Date','Status','Society','Shift','Check-In','Check-Out','Duration (min)'];
+    const headers = ['Date','Status','Society','Shift','Check-In','Check-Out','Duration (min)','Overtime (hrs)'];
     const rows = journeyData.records.map((r) => [r.date,r.status,r.society_name||'ABSENT',r.shift_name||'',
       r.check_in_time ? new Date(r.check_in_time).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true}) : '',
       r.check_out_time ? new Date(r.check_out_time).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:true}) : '',
-      r.duration_minutes ?? '']);
+      r.duration_minutes ?? '', r.overtime_hours || 0]);
     downloadCSV([headers, ...rows], `journey-${wm?.employee_id||'watchman'}-${journeyStartDate}-to-${journeyEndDate}.csv`);
   }
 
@@ -1290,10 +1312,10 @@ export default function ReportsPage() {
 
           <div className="table-wrapper">
             <table className="table">
-              <thead><tr><th>Guard</th><th>Society</th><th>Shift</th><th>Check-in</th><th>Check-out</th><th>Status</th></tr></thead>
+              <thead><tr><th>Guard</th><th>Society</th><th>Shift</th><th>Check-in</th><th>Check-out</th><th>Overtime</th><th>Status</th></tr></thead>
               <tbody>
                 {dailyLoading ? Array.from({ length: 5 }).map((_, i) => (
-                  <tr key={i}><td colSpan={6}><div className="h-10 bg-surface-700 animate-pulse rounded" /></td></tr>
+                  <tr key={i}><td colSpan={7}><div className="h-10 bg-surface-700 animate-pulse rounded" /></td></tr>
                 )) : dailyData?.map((r, i) => (
                   <tr key={i}>
                     <td><div><p className="font-medium">{r.full_name}</p><p className="text-xs text-slate-500">{r.employee_id}</p></div></td>
@@ -1308,6 +1330,13 @@ export default function ReportsPage() {
                           {r.duration_minutes != null && <span className="text-xs text-slate-500 block">{Math.floor(r.duration_minutes/60)}h {r.duration_minutes%60}m</span>}
                         </div>
                       ) : <span className="text-slate-600 text-xs">—</span>}
+                    </td>
+                    <td>
+                      {(r.overtime_hours ?? 0) > 0 ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold text-xs">
+                          +{r.overtime_hours}h OT
+                        </span>
+                      ) : <span className="text-slate-500 text-xs">—</span>}
                     </td>
                     <td><StatusBadge status={r.final_status} /></td>
                   </tr>
@@ -1344,10 +1373,10 @@ export default function ReportsPage() {
                 <div className="space-y-4">
                   <div className="table-wrapper">
                     <table className="table">
-                      <thead><tr><th>Guard</th><th>Present</th><th>Late</th><th>Absent</th><th>Suspicious</th><th>Attendance %</th></tr></thead>
+                      <thead><tr><th>Guard</th><th>Present</th><th>Late</th><th>Absent</th><th>Overtime Hrs</th><th>Suspicious</th><th>Attendance %</th></tr></thead>
                       <tbody>
                         {monthlyLoading ? Array.from({ length: 5 }).map((_, i) => (
-                          <tr key={i}><td colSpan={6}><div className="h-10 bg-surface-700 animate-pulse rounded" /></td></tr>
+                          <tr key={i}><td colSpan={7}><div className="h-10 bg-surface-700 animate-pulse rounded" /></td></tr>
                         )) : monthlyData?.map((r) => {
                           const total = r.days_present + r.days_late + r.days_absent;
                           const pct = total ? Math.round(((r.days_present + r.days_late) / total) * 100) : 0;
@@ -1357,6 +1386,13 @@ export default function ReportsPage() {
                               <td className="text-success-400 font-bold">{r.days_present}</td>
                               <td className="text-warning-400 font-bold">{r.days_late}</td>
                               <td className="text-danger-400 font-bold">{r.days_absent}</td>
+                              <td>
+                                {(r.overtime_hours ?? 0) > 0 ? (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold text-xs">
+                                    +{r.overtime_hours}h
+                                  </span>
+                                ) : <span className="text-slate-500 text-xs">0h</span>}
+                              </td>
                               <td className="text-orange-400">{r.suspicious_count}</td>
                               <td>
                                 <div className="flex items-center gap-2">
@@ -1591,6 +1627,7 @@ export default function ReportsPage() {
                                   <th className="px-4 py-3">Phone</th>
                                   <th className="px-4 py-3">Assigned Shift</th>
                                   <th className="px-4 py-3 text-center">Present Days</th>
+                                  <th className="px-4 py-3 text-center">Overtime</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-[#f1f5f9] font-medium text-[#334155]">
@@ -1665,6 +1702,15 @@ export default function ReportsPage() {
                                       <span className="inline-flex items-center justify-center min-w-[28px] px-2.5 py-0.5 rounded-md font-black text-sm bg-[#ecfdf5] text-[#047857] border border-[#a7f3d0]">
                                         {w.days_attended}
                                       </span>
+                                    </td>
+                                    <td className="px-4 py-2.5 text-center">
+                                      {(w.overtime_hours ?? 0) > 0 ? (
+                                        <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md font-black text-xs bg-[#059669] text-white">
+                                          +{w.overtime_hours}h OT
+                                        </span>
+                                      ) : (
+                                        <span className="text-xs text-[#94a3b8]">0h</span>
+                                      )}
                                     </td>
                                   </tr>
                                 ))}
@@ -1825,7 +1871,7 @@ export default function ReportsPage() {
                             <h3 className="font-extrabold text-[#0f172a] flex items-center gap-2 mb-4 text-base">
                               <BarChart3 className="w-5 h-5 text-blue-600" /> Monthly Audit Summary
                             </h3>
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
                               <div className="bg-[#f8fafc] rounded-xl p-3 border border-[#e2e8f0]">
                                 <Calendar className="w-4 h-4 mx-auto text-[#94a3b8] mb-1" />
                                 <p className="text-[10px] font-bold uppercase text-[#64748b]">Days in Month</p>
@@ -1845,6 +1891,11 @@ export default function ReportsPage() {
                                 <X className="w-4 h-4 mx-auto text-[#e11d48] mb-1" />
                                 <p className="text-[10px] font-bold uppercase text-[#be123c]">Off / Missed</p>
                                 <p className="text-xl font-black text-[#be123c] mt-0.5">{absentDays}</p>
+                              </div>
+                              <div className="bg-[#eff6ff] rounded-xl p-3 border border-[#bfdbfe]">
+                                <Clock className="w-4 h-4 mx-auto text-[#2563eb] mb-1" />
+                                <p className="text-[10px] font-bold uppercase text-[#1d4ed8]">Overtime Hrs</p>
+                                <p className="text-xl font-black text-[#1d4ed8] mt-0.5">{calendarData.totalOvertimeHours || 0}h</p>
                               </div>
                             </div>
                           </div>
@@ -2039,8 +2090,16 @@ export default function ReportsPage() {
                           <span className="font-mono font-bold text-white">₹{effectivePerDayRate.toFixed(2)}</span>
                         </div>
                         <div>
+                          <span className="text-slate-400">Per Hr Rate: </span>
+                          <span className="font-mono font-bold text-white">₹{effectivePerHrRate.toFixed(2)}</span>
+                        </div>
+                        <div>
                           <span className="text-slate-400">Duty Days: </span>
                           <span className="font-mono font-bold text-white">{effectiveTotalDays} Days</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">OT Hours: </span>
+                          <span className="font-mono font-bold text-emerald-400">{effectiveTotalOtHours} hrs</span>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -2160,7 +2219,22 @@ export default function ReportsPage() {
                         />
                       </div>
 
-                      <div className="sm:col-span-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                          Per Hr Rate (₹)
+                        </label>
+                        <input
+                          type="number"
+                          value={invoicePerHrRate}
+                          onChange={e => setInvoicePerHrRate(e.target.value)}
+                          placeholder={effectivePerHrRate.toFixed(2)}
+                          step="0.5"
+                          min="0"
+                          className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:border-emerald-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
                         <label className="block text-[11px] font-semibold text-slate-400 mb-1">
                           OT Hours
                         </label>
@@ -2168,7 +2242,7 @@ export default function ReportsPage() {
                           type="number"
                           value={invoiceOtHours}
                           onChange={e => setInvoiceOtHours(e.target.value)}
-                          placeholder="0"
+                          placeholder={String(billDataResponse?.invoice?.otHours || 0)}
                           min="0"
                           className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:border-emerald-500 focus:outline-none"
                         />
@@ -2475,7 +2549,7 @@ export default function ReportsPage() {
                               <td className="py-2.5 px-1 border-r border-black text-center font-medium">{item.quantity}</td>
                               <td className="py-2.5 px-1.5 border-r border-black text-right font-mono">{item.ratePerMonth.toFixed(2)}</td>
                               <td className="py-2.5 px-1.5 border-r border-black text-right font-mono">{item.perDayRate.toFixed(2)}</td>
-                              <td className="py-2.5 px-1 border-r border-black text-center font-mono">{item.perHrRate}</td>
+                              <td className="py-2.5 px-1 border-r border-black text-center font-mono">{item.perHrRate.toFixed(2)}</td>
                               <td className="py-2.5 px-1 border-r border-black text-center font-mono">{item.otHours}</td>
                               <td className="py-2.5 px-1.5 border-r border-black text-center font-semibold font-mono">{item.totalDays}</td>
                               <td className="py-2.5 px-2 text-right font-bold font-mono">{item.totalAmount.toFixed(2)}</td>
@@ -2729,6 +2803,7 @@ export default function ReportsPage() {
                         { label: 'Present', val: journeyData.stats.presentDays, cls: 'text-success-400', bg: 'bg-success-500/10 border-success-500/20' },
                         { label: 'Late', val: journeyData.stats.lateDays, cls: 'text-warning-400', bg: 'bg-warning-500/10 border-warning-500/20' },
                         { label: 'Absent', val: journeyData.stats.absentDays, cls: 'text-danger-400', bg: 'bg-danger-500/10 border-danger-500/20' },
+                        { label: 'Overtime Hrs', val: `${journeyData.stats.totalOvertimeHours || 0}h`, cls: 'text-emerald-400', bg: 'bg-emerald-500/10 border-emerald-500/20' },
                         { label: 'Total Days', val: journeyData.stats.totalDays, cls: 'text-slate-200', bg: 'bg-surface-800 border-surface-700' },
                       ].map((s) => (
                         <div key={s.label} className={`${s.bg} border px-4 py-2 rounded-xl text-center min-w-[70px]`}>
@@ -2828,6 +2903,11 @@ export default function ReportsPage() {
                               )}
                               {day.duration_minutes && (
                                 <span className="text-slate-300 font-medium">({Math.floor(day.duration_minutes / 60)}h {day.duration_minutes % 60}m)</span>
+                              )}
+                              {(day.overtime_hours ?? 0) > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold text-[10px]">
+                                  +{day.overtime_hours}h OT
+                                </span>
                               )}
                             </div>
                           )}

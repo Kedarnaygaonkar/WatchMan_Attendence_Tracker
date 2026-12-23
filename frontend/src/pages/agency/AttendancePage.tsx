@@ -18,6 +18,8 @@ interface AttendanceRecord {
   check_in_time: string;
   check_out_time: string | null;
   duration_minutes: number | null;
+  has_overtime?: boolean;
+  overtime_hours?: number;
   status: string;
   verification_status: string;
   distance_from_society: number;
@@ -122,7 +124,7 @@ export default function AttendancePage() {
 
     const headers = [
       'Guard Name', 'Employee ID', 'Society', 'Shift',
-      'Date', 'Check-In', 'Check-Out', 'Duration (min)',
+      'Date', 'Check-In', 'Check-Out', 'Duration (min)', 'Overtime (hrs)',
       'Status', 'Verification', 'Distance (m)', 'GPS Accuracy (m)',
       'GPS Flags', 'Offline Sync', 'Manual Override',
     ];
@@ -136,6 +138,7 @@ export default function AttendancePage() {
       fmt(r.check_in_time),
       r.check_out_time ? fmt(r.check_out_time) : '',
       r.duration_minutes ?? '',
+      r.overtime_hours || 0,
       r.status,
       r.verification_status,
       r.distance_from_society ? Math.round(r.distance_from_society) : '',
@@ -166,6 +169,7 @@ export default function AttendancePage() {
   const verifiedCount = data?.filter(r => r.verification_status === 'verified').length || 0;
   const flaggedCount = data?.filter(r => r.verification_status === 'suspicious' || r.verification_status === 'warning' || r.verification_status === 'review_required').length || 0;
   const overrideCount = data?.filter(r => r.manual_override).length || 0;
+  const totalOvertimeHours = data?.reduce((sum, r) => sum + Number(r.overtime_hours || 0), 0) || 0;
 
   const todayStr = new Date().toISOString().split('T')[0];
   const yesterdayStr = (() => {
@@ -230,7 +234,7 @@ export default function AttendancePage() {
       </div>
 
       {/* KPI Stats cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
         <div className="card p-4">
           <p className="text-xs text-slate-400 font-medium">Total Punches</p>
           <p className="text-2xl font-bold text-slate-100 mt-1">{totalLogs}</p>
@@ -255,6 +259,13 @@ export default function AttendancePage() {
             <ShieldCheck className="w-4 h-4 text-purple-400" />
           </div>
           <p className="text-2xl font-bold text-purple-400 mt-1">{overrideCount}</p>
+        </div>
+        <div className="card p-4">
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-slate-400 font-medium">Overtime Logged</p>
+            <Clock className="w-4 h-4 text-emerald-500" />
+          </div>
+          <p className="text-2xl font-bold text-emerald-500 mt-1">{totalOvertimeHours} hrs</p>
         </div>
       </div>
 
@@ -420,9 +431,9 @@ export default function AttendancePage() {
                     </p>
                     <p className="text-xs text-slate-400 flex items-center gap-1.5 flex-wrap">
                       <span>{r.shift_name}</span>
-                      {(r as any).has_overtime && (r as any).overtime_hours > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold text-[10px]">
-                          +{(r as any).overtime_hours}h OT
+                      {(r.has_overtime || (r.overtime_hours ?? 0) > 0) && (r.overtime_hours ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white border border-emerald-700 font-bold text-[10px] shadow-xs">
+                          +{r.overtime_hours}h OT
                         </span>
                       )}
                     </p>
@@ -443,6 +454,11 @@ export default function AttendancePage() {
                       {r.duration_minutes != null && (
                         <span className="text-xs text-slate-400 block">
                           {Math.floor(r.duration_minutes / 60)}h {r.duration_minutes % 60}m
+                        </span>
+                      )}
+                      {(r.overtime_hours ?? 0) > 0 && (
+                        <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold text-[10px]">
+                          +{r.overtime_hours}h Overtime
                         </span>
                       )}
                     </div>
