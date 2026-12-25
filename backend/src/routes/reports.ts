@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { authenticate, requireRole } from '../middleware/auth';
 import { asyncHandler } from '../middleware/errorHandler';
-import { Watchman, Attendance, Assignment, Society, Agency, Supervisor, SupervisorVisit } from '../models';
+import { Watchman, Attendance, Assignment, Society, Agency, Shift, Supervisor, SupervisorVisit } from '../models';
 import { escapeRegex } from '../utils/regex';
 import mongoose from 'mongoose';
 
@@ -165,8 +165,9 @@ router.get('/monthly', asyncHandler(async (req: Request, res: Response) => {
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
   const month = parseInt(req.query.month as string) || new Date().getMonth() + 1;
 
-  const startDate = new Date(`${year}-${String(month).padStart(2, '0')}-01`);
-  const endDate = new Date(year, month, 0, 23, 59, 59, 999); // Last moment of month
+  const startDate = new Date(`${year}-${String(month).padStart(2, '0')}-01T00:00:00+05:30`);
+  const lastDay = new Date(year, month, 0).getDate();
+  const endDate = new Date(`${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}T23:59:59.999+05:30`);
 
   const matchObj: any = { status: 'active' };
   if (agencyId && mongoose.Types.ObjectId.isValid(agencyId)) {
@@ -403,9 +404,9 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
     return;
   }
 
-  const startDate = new Date(`${year}-${String(month).padStart(2, '0')}-01`);
-  const endDate = new Date(year, month, 0, 23, 59, 59, 999);
-  startDate.setUTCHours(0, 0, 0, 0);
+  const startDate = new Date(`${year}-${String(month).padStart(2, '0')}-01T00:00:00+05:30`);
+  const lastDayCal = new Date(year, month, 0).getDate();
+  const endDate = new Date(`${year}-${String(month).padStart(2, '0')}-${String(lastDayCal).padStart(2, '0')}T23:59:59.999+05:30`);
 
   const matchStage: any = {
     society_id: new mongoose.Types.ObjectId(societyId),
@@ -445,7 +446,10 @@ router.get('/society-calendar', asyncHandler(async (req: Request, res: Response)
         watchman_wing: { $ifNull: ['$watchman.wing', ''] },
         shift_name: { $ifNull: ['$shift.name', ''] },
         day: {
-          $dayOfMonth: { $ifNull: ['$attendance_date', '$check_in_time'] },
+          $dayOfMonth: {
+            date: { $ifNull: ['$attendance_date', '$check_in_time'] },
+            timezone: 'Asia/Kolkata',
+          },
         },
       },
     },
@@ -731,10 +735,9 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
     managingAgency = await Agency.findById(agencyId).lean();
   }
 
-  const startDate = new Date(`${year}-${String(month).padStart(2, '0')}-01`);
-  startDate.setUTCHours(0, 0, 0, 0);
-  const endDate = new Date(year, month, 0, 23, 59, 59, 999);
+  const startDate = new Date(`${year}-${String(month).padStart(2, '0')}-01T00:00:00+05:30`);
   const daysInMonth = new Date(year, month, 0).getDate();
+  const endDate = new Date(`${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}T23:59:59.999+05:30`);
 
   // Match attendances for this society in this month
   const matchStage: any = {
@@ -765,37 +768,88 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
   }
 
   const attendances = await Attendance.find(matchStage)
-    .select('watchman_id selected_wing overtime_hours')
+    .select('watchman_id selected_wing overtime_hours shift_id')
+    .populate('shift_id', 'name start_time end_time duration_hours is_overnight')
     .lean();
+
+  function parseShiftHours(shift: any): number {
+    if (!shift) return 8;
+    if (shift.duration_hours && shift.duration_hours > 0) return Number(shift.duration_hours);
+    if (shift.start_time && shift.end_time) {
+      const [sh, sm] = String(shift.start_time).split(':').map(Number);
+      const [eh, em] = String(shift.end_time).split(':').map(Number);
+      if (!isNaN(sh) && !isNaN(eh)) {
+        let diff = (eh * 60 + (em || 0)) - (sh * 60 + (sm || 0));
+        if (diff <= 0 || shift.is_overnight) diff += 1440;
+        const hrs = Math.round((diff / 60) * 100) / 100;
+        if (hrs > 0 && hrs <= 24) return hrs;
+      }
+    }
+    return 8;
+  }
 
   // Distinct guards deployed
   const guardIds = new Set<string>();
-  attendances.forEach((att) => {
+  let shiftHoursSum = 0;
+  let shiftHoursCount = 0;
+  attendances.forEach((att: any) => {
     if (att.watchman_id) guardIds.add(att.watchman_id.toString());
+    if (att.shift_id) {
+      shiftHoursSum += parseShiftHours(att.shift_id);
+      shiftHoursCount += 1;
+    }
   });
 
+  // Determine real shift duration for hourly OT conversion
+  let shiftHours = shiftHoursCount > 0 ? Math.round((shiftHoursSum / shiftHoursCount) * 100) / 100 : 0;
+  if (shiftHours <= 0 && managingAgency?._id) {
+    const fallbackShift = await Shift.findOne({
+      agency_id: managingAgency._id,
+      is_active: true,
+      shift_type: { $ne: 'overtime' },
+    })
+      .select('start_time end_time duration_hours is_overnight')
+      .lean();
+    if (fallbackShift) shiftHours = parseShiftHours(fallbackShift);
+  }
+  if (shiftHours <= 0) shiftHours = 8;
+
   const distinctGuardsCount = guardIds.size;
-  const quantity = customQuantity !== undefined && !isNaN(customQuantity) && customQuantity > 0
+  const quantity = customQuantity !== undefined && !isNaN(customQuantity) && customQuantity >= 0
     ? customQuantity
-    : distinctGuardsCount > 0
-    ? distinctGuardsCount
-    : (wing && wing.toLowerCase() !== 'all' ? 2 : (society.required_guards || 8));
+    : distinctGuardsCount;
 
   let totalDays = attendances.length;
   if (customTotalDays !== undefined && !isNaN(customTotalDays) && customTotalDays >= 0) {
     totalDays = customTotalDays;
-  } else if (totalDays === 0) {
-    totalDays = quantity * (daysInMonth >= 30 ? 28 : daysInMonth);
   }
 
-  const ratePerMonth = customRate !== undefined && !isNaN(customRate) && customRate > 0
-    ? customRate
-    : 23000;
+  // Determine Rate / Month from explicit override -> Agency configured billing rate -> Watchman average wage
+  let ratePerMonth = 0;
+  if (customRate !== undefined && !isNaN(customRate) && customRate >= 0) {
+    ratePerMonth = customRate;
+  } else if (managingAgency?.default_monthly_rate && managingAgency.default_monthly_rate > 0) {
+    ratePerMonth = managingAgency.default_monthly_rate;
+  } else if (guardIds.size > 0) {
+    const wmDocs = await Watchman.find({ _id: { $in: Array.from(guardIds) }, monthly_wage: { $gt: 0 } })
+      .select('monthly_wage')
+      .lean();
+    if (wmDocs.length > 0) {
+      ratePerMonth = Math.round(wmDocs.reduce((s, w) => s + Number(w.monthly_wage || 0), 0) / wmDocs.length);
+    }
+  } else if (managingAgency?._id) {
+    const wmDocs = await Watchman.find({ agency_id: managingAgency._id, status: 'active', monthly_wage: { $gt: 0 } })
+      .select('monthly_wage')
+      .lean();
+    if (wmDocs.length > 0) {
+      ratePerMonth = Math.round(wmDocs.reduce((s, w) => s + Number(w.monthly_wage || 0), 0) / wmDocs.length);
+    }
+  }
 
-  const perDayRate = Math.round((ratePerMonth / daysInMonth) * 100) / 100;
+  const perDayRate = daysInMonth > 0 ? Math.round((ratePerMonth / daysInMonth) * 100) / 100 : 0;
   const perHrRate = customPerHrRate !== undefined && !isNaN(customPerHrRate) && customPerHrRate >= 0
     ? Math.round(customPerHrRate * 100) / 100
-    : Math.round((perDayRate / 8) * 100) / 100;
+    : Math.round((perDayRate / shiftHours) * 100) / 100;
   const totalOtHours = attendances.reduce((acc, att) => acc + Number((att as any).overtime_hours || 0), 0);
   const singleTotalAmount = Math.round(((totalDays * perDayRate) + (totalOtHours * perHrRate)) * 100) / 100;
 
@@ -849,12 +903,8 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
         wOt += Number((att as any).overtime_hours || 0);
       }
 
-      const wQty = wGuards.size > 0
-        ? wGuards.size
-        : (attendances.length === 0 ? Math.max(1, Math.round((society.required_guards || 4) / Math.max(1, allWingsList.length))) : 0);
-      const wDays = wAtts.length > 0
-        ? wAtts.length
-        : (attendances.length === 0 ? wQty * (daysInMonth >= 30 ? 28 : daysInMonth) : 0);
+      const wQty = wGuards.size;
+      const wDays = wAtts.length;
       const wAmount = Math.round(((wDays * perDayRate) + (wOt * perHrRate)) * 100) / 100;
 
       wingBreakdown.push({
@@ -909,10 +959,13 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
   const invoicePeriod = `01 ${monthShort} ${year} TO ${daysInMonth} ${monthShort} ${year}`;
   const serviceMonth = `${monthName} ${year}`;
 
-  const yrShort = String(year).slice(-2);
-  const nextYrShort = String(year + 1).slice(-2);
-  const invoiceNo = `ASG${yrShort}-${nextYrShort}/${String(month).padStart(2, '0')}/043`;
-  const invoiceDate = `13/${String(month).padStart(2, '0')}/${year}`;
+  const invoiceNo = `INV-${year}${String(month).padStart(2, '0')}-${society._id.toString().slice(-4).toUpperCase()}`;
+  const invoiceDate = new Date().toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
 
   const siteName = wing && wing.toLowerCase() !== 'all'
     ? (wing.toUpperCase().includes('WING') ? wing.toUpperCase() : `${wing.toUpperCase()} WING`)
@@ -923,21 +976,28 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
     data: {
       agency: {
         id: managingAgency?._id?.toString() || society.agency_id?.toString() || agencyId || '',
-        name: managingAgency?.name || 'ALERT SPACE FACILITIES AND MANAGEMENT SERVICES',
-        subName: managingAgency?.name || 'Alert Space Facilities & Management Services',
-        address: managingAgency?.address || 'Sharma Complex, 3rd Floor Near Ram Krushna Mangal Karyalay,Pimple Gurav,Pune-411061',
-        state: 'Maharashtra',
-        pan: 'EUBPG6574A',
-        phone: managingAgency?.phone || '+91 9876541234',
-        email: managingAgency?.email || 'alertspace@gmail.com',
+        name: managingAgency?.name || '',
+        subName: managingAgency?.name || '',
+        address: managingAgency?.address || '',
+        state: managingAgency?.state || '',
+        pan: managingAgency?.pan_number || '',
+        gstin: managingAgency?.gstin || '',
+        phone: managingAgency?.phone || '',
+        email: managingAgency?.email || '',
         logo_url: managingAgency?.logo_url || null,
+        bankName: managingAgency?.bank_name || '',
+        accountName: managingAgency?.account_name || '',
+        accountNo: managingAgency?.account_number || '',
+        ifscCode: managingAgency?.ifsc_code || '',
+        branchName: managingAgency?.branch_name || '',
+        defaultMonthlyRate: managingAgency?.default_monthly_rate || 0,
       },
       society: {
         id: society._id.toString(),
         name: society.name.includes('Society') ? society.name : `${society.name} Co-operative Housing Society Ltd.`,
         rawName: society.name,
-        address: society.address,
-        placeOfSupply: 'Maharashtra',
+        address: society.address || '',
+        placeOfSupply: managingAgency?.state || '',
         wings: society.wings || [],
       },
       invoice: {
@@ -952,6 +1012,7 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
         ratePerMonth,
         perDayRate,
         perHrRate,
+        shiftHours,
         otHours: totalOtHours,
         totalDays,
         subTotalA,
@@ -966,6 +1027,56 @@ router.get('/society-wing-bill', asyncHandler(async (req: Request, res: Response
       },
     },
   });
+}));
+
+/**
+ * PUT /api/reports/agency-billing-profile
+ * Persists agency bank remittance, tax (PAN/GSTIN/State/Address), and default monthly billing rate in DB.
+ */
+router.put('/agency-billing-profile', asyncHandler(async (req: Request, res: Response) => {
+  const targetAgencyId = req.user!.role === 'super_admin'
+    ? (req.body.agencyId as string | undefined)
+    : req.user!.agencyId;
+
+  if (!targetAgencyId || !mongoose.Types.ObjectId.isValid(targetAgencyId)) {
+    res.status(400).json({ success: false, message: 'Valid agencyId is required' });
+    return;
+  }
+
+  const updateFields: Record<string, any> = {};
+  const strMap: Array<[string, string]> = [
+    ['bankName', 'bank_name'],
+    ['accountName', 'account_name'],
+    ['accountNo', 'account_number'],
+    ['ifscCode', 'ifsc_code'],
+    ['branchName', 'branch_name'],
+    ['agencyPan', 'pan_number'],
+    ['gstin', 'gstin'],
+    ['agencyState', 'state'],
+    ['agencyAddress', 'address'],
+  ];
+
+  for (const [bodyKey, dbKey] of strMap) {
+    if (req.body[bodyKey] !== undefined) {
+      updateFields[dbKey] = String(req.body[bodyKey]).trim();
+    }
+  }
+  if (req.body.ratePerMonth !== undefined && !isNaN(Number(req.body.ratePerMonth))) {
+    updateFields.default_monthly_rate = Math.max(0, Number(req.body.ratePerMonth));
+  }
+
+  const updated = await Agency.findByIdAndUpdate(
+    targetAgencyId,
+    { $set: updateFields },
+    { new: true }
+  ).lean();
+
+  if (!updated) {
+    res.status(404).json({ success: false, message: 'Agency not found' });
+    return;
+  }
+
+  res.json({ success: true, data: updated, message: 'Agency billing profile saved successfully' });
 }));
 
 /**
@@ -1031,6 +1142,7 @@ router.get('/watchman-journey', asyncHandler(async (req: Request, res: Response)
           $dateToString: {
             format: '%Y-%m-%d',
             date: { $ifNull: ['$attendance_date', '$check_in_time'] },
+            timezone: 'Asia/Kolkata',
           },
         },
       },

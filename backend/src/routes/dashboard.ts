@@ -44,7 +44,7 @@ router.get('/summary', asyncHandler(async (req: Request, res: Response) => {
         { attendance_date: today },
         { check_in_time: { $gte: wideStart, $lte: wideEnd } },
       ],
-    }).select('status verification_status').lean(),
+    }).select('watchman_id status verification_status').lean(),
     Society.countDocuments({ ...agencyFilter, is_active: true }),
     Assignment.countDocuments({
       ...agencyFilter,
@@ -55,16 +55,23 @@ router.get('/summary', asyncHandler(async (req: Request, res: Response) => {
     Watchman.countDocuments({ ...agencyFilter, status: 'active' }),
   ]);
 
-  let presentCount = 0;
-  let lateCount = 0;
+  const presentWatchmen = new Set<string>();
+  const lateWatchmen = new Set<string>();
   let suspiciousCount = 0;
 
   attendanceList.forEach(a => {
-    if (a.status === 'present' || a.status === 'late') presentCount++;
-    if (a.status === 'late') lateCount++;
+    const wid = a.watchman_id?.toString();
+    if (a.status === 'present' || a.status === 'late') {
+      if (wid) presentWatchmen.add(wid);
+    }
+    if (a.status === 'late') {
+      if (wid) lateWatchmen.add(wid);
+    }
     if (a.verification_status === 'suspicious' || a.verification_status === 'review_required') suspiciousCount++;
   });
 
+  const presentCount = presentWatchmen.size;
+  const lateCount = lateWatchmen.size;
   const absentCount = watchmenCount - presentCount;
 
   res.json({

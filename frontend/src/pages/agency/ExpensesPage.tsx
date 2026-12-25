@@ -109,12 +109,12 @@ interface SalaryHoldItem {
 }
 
 function getWatchmanMonthlyWage(w?: { monthly_wage?: number; daily_wage?: number } | null): number {
-  if (!w) return 15000;
+  if (!w) return 0;
   if (w.monthly_wage && w.monthly_wage > 0) return w.monthly_wage;
   if (w.daily_wage && w.daily_wage > 0) {
     return w.daily_wage > 2000 ? w.daily_wage : w.daily_wage * 30;
   }
-  return 15000;
+  return 0;
 }
 
 export default function ExpensesPage() {
@@ -194,8 +194,8 @@ export default function ExpensesPage() {
         full_name: w.full_name,
         employee_id: w.employee_id,
         phone: w.phone,
-        monthly_wage: w.monthly_wage || (w.daily_wage ? (w.daily_wage > 2000 ? w.daily_wage : w.daily_wage * 30) : 15000),
-        daily_wage: w.daily_wage || 500,
+        monthly_wage: w.monthly_wage || (w.daily_wage ? (w.daily_wage > 2000 ? w.daily_wage : w.daily_wage * 30) : 0),
+        daily_wage: w.daily_wage || 0,
         agency_id: w.agency_id,
       }));
     },
@@ -1285,7 +1285,7 @@ export default function ExpensesPage() {
                     <span className="text-xs text-slate-400">Monthly Wage (₹):</span>
                     <input
                       type="number"
-                      placeholder={String(salarySlipData.financials?.monthlyWageRate || salarySlipData.watchman?.monthly_wage || 15000)}
+                      placeholder={String(salarySlipData.financials?.monthlyWageRate || salarySlipData.watchman?.monthly_wage || 0)}
                       value={slipWageOverride}
                       onChange={(e) => setSlipWageOverride(e.target.value)}
                       className="w-24 px-2.5 py-1.5 bg-surface-900 border border-surface-700 rounded-xl text-slate-100 text-xs font-mono font-bold focus:outline-none focus:border-brand-500"
@@ -1615,7 +1615,7 @@ export default function ExpensesPage() {
                             Earned Monthly Wage
                           </p>
                           <p className="text-xs text-slate-400">
-                            {salarySlipData.attendanceSummary?.presentDaysCount} Present Days of {salarySlipData.attendanceSummary?.totalDays} Days (Base ₹{salarySlipData.financials?.monthlyWageRate?.toLocaleString('en-IN')}/mo)
+                            {salarySlipData.attendanceSummary?.presentDaysCount} Present Days @ ₹{salarySlipData.financials?.effectiveDailyRate || salarySlipData.financials?.dailyWageRate}/day (Base ₹{salarySlipData.financials?.monthlyWageRate?.toLocaleString('en-IN')}/mo)
                           </p>
                         </div>
                         <span className="font-mono font-bold text-slate-100">
@@ -1699,6 +1699,24 @@ export default function ExpensesPage() {
                           -₹{salarySlipData.financials?.deductions?.advanceTotal.toLocaleString('en-IN')}
                         </span>
                       </div>
+
+                      {salarySlipData.financials?.deductions?.medicalTotal > 0 && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-300">Medical Expenses</span>
+                          <span className="font-mono font-semibold text-rose-300">
+                            -₹{salarySlipData.financials?.deductions?.medicalTotal.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      )}
+
+                      {salarySlipData.financials?.deductions?.travelTotal > 0 && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-300">Travel & Conveyance</span>
+                          <span className="font-mono font-semibold text-rose-300">
+                            -₹{salarySlipData.financials?.deductions?.travelTotal.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      )}
 
                       {salarySlipData.financials?.deductions?.otherDeductionsTotal > 0 && (
                         <div className="flex items-center justify-between">
@@ -2026,7 +2044,7 @@ export default function ExpensesPage() {
                   type="number"
                   value={newWageInput}
                   onChange={(e) => setNewWageInput(e.target.value)}
-                  placeholder="15000"
+                  placeholder="Enter monthly wage (e.g. 24000)"
                   className="w-full pl-8 pr-3 py-2 bg-surface-800 border border-surface-700 rounded-xl text-slate-100 font-mono font-bold text-sm focus:outline-none focus:border-brand-500"
                 />
               </div>
@@ -2250,7 +2268,7 @@ export default function ExpensesPage() {
                             </div>
                             <div className="flex items-center justify-between">
                               <span className="font-semibold text-neutral-900" style={{ color: '#111827' }}>
-                                Earned Wage ({salarySlipData.attendanceSummary?.presentDaysCount}/{salarySlipData.attendanceSummary?.totalDays} Days)
+                                Earned Wage ({salarySlipData.attendanceSummary?.presentDaysCount} Days @ ₹{salarySlipData.financials?.effectiveDailyRate || salarySlipData.financials?.dailyWageRate}/day)
                               </span>
                               <span className="font-mono font-black text-black" style={{ color: '#000000' }}>
                                 ₹{salarySlipData.financials?.earnedBasicWage?.toLocaleString('en-IN')}
@@ -2309,6 +2327,22 @@ export default function ExpensesPage() {
                                 <span className="font-semibold text-black" style={{ color: '#000000' }}>Salary Advance</span>
                                 <span className="font-mono font-bold text-black" style={{ color: '#000000' }}>
                                   ₹{salarySlipData.financials?.deductions?.advanceTotal.toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                            )}
+                            {salarySlipData.financials?.deductions?.medicalTotal > 0 && (
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-black" style={{ color: '#000000' }}>Medical Expenses</span>
+                                <span className="font-mono font-bold text-black" style={{ color: '#000000' }}>
+                                  ₹{salarySlipData.financials?.deductions?.medicalTotal.toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                            )}
+                            {salarySlipData.financials?.deductions?.travelTotal > 0 && (
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-black" style={{ color: '#000000' }}>Travel & Conveyance</span>
+                                <span className="font-mono font-bold text-black" style={{ color: '#000000' }}>
+                                  ₹{salarySlipData.financials?.deductions?.travelTotal.toLocaleString('en-IN')}
                                 </span>
                               </div>
                             )}

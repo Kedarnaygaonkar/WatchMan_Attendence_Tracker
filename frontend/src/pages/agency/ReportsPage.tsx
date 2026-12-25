@@ -55,9 +55,16 @@ interface SocietyWingBillData {
     address?: string;
     state?: string;
     pan?: string;
+    gstin?: string;
     phone?: string;
     email?: string;
     logo_url?: string;
+    bankName?: string;
+    accountName?: string;
+    accountNo?: string;
+    ifscCode?: string;
+    branchName?: string;
+    defaultMonthlyRate?: number;
   };
   society: {
     id: string;
@@ -79,6 +86,7 @@ interface SocietyWingBillData {
     ratePerMonth: number;
     perDayRate: number;
     perHrRate: number;
+    shiftHours?: number;
     otHours: number;
     totalDays: number;
     subTotalA: number;
@@ -332,7 +340,7 @@ export default function ReportsPage() {
   const [selectedWing, setSelectedWing] = useState<string>('all');
 
   // Custom invoice editable parameters
-  const [invoiceRateOverride, setInvoiceRateOverride] = useState<string>('23000');
+  const [invoiceRateOverride, setInvoiceRateOverride] = useState<string>('');
   const [invoiceQuantityOverride, setInvoiceQuantityOverride] = useState<string>('');
   const [invoiceTotalDaysOverride, setInvoiceTotalDaysOverride] = useState<string>('');
   const [invoiceNoOverride, setInvoiceNoOverride] = useState<string>('');
@@ -344,30 +352,31 @@ export default function ReportsPage() {
   const [siteNameOverride, setSiteNameOverride] = useState<string>('');
   const [logoLoadFailed, setLogoLoadFailed] = useState<boolean>(false);
 
-  // User-customizable Bank & Tax details (persisted in localStorage)
+  // User-customizable Bank & Tax details (persisted in localStorage & DB via Save button)
   const [bankName, setBankName] = useState<string>(() => {
-    try { return localStorage.getItem('invoice_bank_name') || 'HDFC Bank Ltd.'; } catch { return 'HDFC Bank Ltd.'; }
+    try { return localStorage.getItem('invoice_bank_name') || ''; } catch { return ''; }
   });
   const [accountName, setAccountName] = useState<string>(() => {
     try { return localStorage.getItem('invoice_account_name') || ''; } catch { return ''; }
   });
   const [accountNo, setAccountNo] = useState<string>(() => {
-    try { return localStorage.getItem('invoice_account_no') || '50200067489211'; } catch { return '50200067489211'; }
+    try { return localStorage.getItem('invoice_account_no') || ''; } catch { return ''; }
   });
   const [ifscCode, setIfscCode] = useState<string>(() => {
-    try { return localStorage.getItem('invoice_ifsc_code') || 'HDFC0001245'; } catch { return 'HDFC0001245'; }
+    try { return localStorage.getItem('invoice_ifsc_code') || ''; } catch { return ''; }
   });
   const [branchName, setBranchName] = useState<string>(() => {
-    try { return localStorage.getItem('invoice_branch') || 'Pimple Gurav, Pune - 411061'; } catch { return 'Pimple Gurav, Pune - 411061'; }
+    try { return localStorage.getItem('invoice_branch') || ''; } catch { return ''; }
   });
 
   const [agencyPan, setAgencyPan] = useState<string>(() => {
-    try { return localStorage.getItem('invoice_agency_pan') || 'EUBPG6574A'; } catch { return 'EUBPG6574A'; }
+    try { return localStorage.getItem('invoice_agency_pan') || ''; } catch { return ''; }
   });
   const [agencyAddress, setAgencyAddress] = useState<string>('');
-  const [agencyState, setAgencyState] = useState<string>('Maharashtra');
+  const [agencyState, setAgencyState] = useState<string>('');
   const [societyGstin, setSocietyGstin] = useState<string>('');
-  const [placeOfSupply, setPlaceOfSupply] = useState<string>('Maharashtra');
+  const [placeOfSupply, setPlaceOfSupply] = useState<string>('');
+  const [savingBillingDefaults, setSavingBillingDefaults] = useState<boolean>(false);
 
   function handleBankNameChange(val: string) {
     setBankName(val);
@@ -422,7 +431,7 @@ export default function ReportsPage() {
     : (calendarData?.wings?.map(w => w.name) || billDataResponse?.society?.wings || ['A', 'B', 'C', 'M1M2']);
 
   function resetInvoiceOverrides() {
-    setInvoiceRateOverride('23000');
+    setInvoiceRateOverride('');
     setInvoiceQuantityOverride('');
     setInvoiceTotalDaysOverride('');
     setInvoiceNoOverride('');
@@ -433,16 +442,16 @@ export default function ReportsPage() {
     setInvoicePerHrRate('');
     setSiteNameOverride('');
     setLogoLoadFailed(false);
-    setBankName('HDFC Bank Ltd.');
+    setBankName('');
     setAccountName('');
-    setAccountNo('50200067489211');
-    setIfscCode('HDFC0001245');
-    setBranchName('Pimple Gurav, Pune - 411061');
-    setAgencyPan('EUBPG6574A');
+    setAccountNo('');
+    setIfscCode('');
+    setBranchName('');
+    setAgencyPan('');
     setAgencyAddress('');
-    setAgencyState('Maharashtra');
+    setAgencyState('');
     setSocietyGstin('');
-    setPlaceOfSupply('Maharashtra');
+    setPlaceOfSupply('');
     try {
       localStorage.removeItem('invoice_bank_name');
       localStorage.removeItem('invoice_account_name');
@@ -451,7 +460,36 @@ export default function ReportsPage() {
       localStorage.removeItem('invoice_branch');
       localStorage.removeItem('invoice_agency_pan');
     } catch {}
-    toast.success('Reset invoice and bank parameters to defaults');
+    toast.success('Reset invoice overrides to agency/attendance values');
+  }
+
+  async function saveBillingDefaultsToAgency() {
+    const targetAgencyId = billDataResponse?.agency?.id || (isSuperAdmin ? agencyId : user?.agencyId);
+    if (!targetAgencyId) {
+      toast.error('Select a society/agency first to save billing defaults');
+      return;
+    }
+    setSavingBillingDefaults(true);
+    try {
+      await api.put('/reports/agency-billing-profile', {
+        agencyId: targetAgencyId,
+        bankName: effectiveBankName,
+        accountName: effectiveAccountName,
+        accountNo: effectiveAccountNo,
+        ifscCode: effectiveIfscCode,
+        branchName: effectiveBranchName,
+        agencyPan: effectiveAgencyPan,
+        agencyState: effectiveAgencyState,
+        agencyAddress: effectiveAgencyAddress,
+        ratePerMonth: effectiveRatePerMonth,
+      });
+      await refetchBill();
+      toast.success('Agency billing & bank details saved to database!');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to save billing defaults');
+    } finally {
+      setSavingBillingDefaults(false);
+    }
   }
 
   // Effective invoice computations
@@ -462,8 +500,12 @@ export default function ReportsPage() {
   const serviceMonthText = `${currentMonthName} ${year}`;
   const invoicePeriodText = `01 ${currentMonthShort} ${year} TO ${currentDaysInMonth} ${currentMonthShort} ${year}`;
 
-  const defaultInvoiceNo = `ASG${String(year).slice(-2)}-${String(year + 1).slice(-2)}/${String(month).padStart(2, '0')}/043`;
-  const defaultInvoiceDate = `13/${String(month).padStart(2, '0')}/${year}`;
+  const defaultInvoiceNo = `INV-${year}${String(month).padStart(2, '0')}`;
+  const defaultInvoiceDate = new Date().toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
 
   const effectiveInvoiceNo = invoiceNoOverride.trim() || billDataResponse?.invoice?.invoiceNo || defaultInvoiceNo;
   const effectiveInvoiceDate = invoiceDateOverride.trim() || billDataResponse?.invoice?.invoiceDate || defaultInvoiceDate;
@@ -478,39 +520,40 @@ export default function ReportsPage() {
   const effectiveAgencyName = billDataResponse?.agency?.name || currentAgencyObj?.name || (isSuperAdmin ? agencies?.find(a => a.id === agencyId)?.name : user?.agencyName) || user?.agencyName || 'Security Agency';
   const effectiveAgencyLogo = billDataResponse?.agency?.logo_url || currentAgencyObj?.logo_url || calendarData?.society?.agency?.logo_url || '';
 
-  // Effective bank and remittance details
-  const effectiveBankName = bankName.trim() || 'HDFC Bank Ltd.';
-  const effectiveAccountName = accountName.trim() || effectiveAgencyName;
-  const effectiveAccountNo = accountNo.trim() || '50200067489211';
-  const effectiveIfscCode = ifscCode.trim() || 'HDFC0001245';
-  const effectiveBranchName = branchName.trim() || 'Pimple Gurav, Pune - 411061';
+  // Effective bank and remittance details (User Input / LocalStorage -> Agency DB -> Empty)
+  const effectiveBankName = bankName.trim() || billDataResponse?.agency?.bankName || '';
+  const effectiveAccountName = accountName.trim() || billDataResponse?.agency?.accountName || effectiveAgencyName;
+  const effectiveAccountNo = accountNo.trim() || billDataResponse?.agency?.accountNo || '';
+  const effectiveIfscCode = ifscCode.trim() || billDataResponse?.agency?.ifscCode || '';
+  const effectiveBranchName = branchName.trim() || billDataResponse?.agency?.branchName || '';
 
   // Effective tax and registration details
-  const effectiveAgencyPan = agencyPan.trim() || billDataResponse?.agency?.pan || 'EUBPG6574A';
-  const effectiveAgencyAddress = agencyAddress.trim() || billDataResponse?.agency?.address || 'Sharma Complex, 3rd Floor Near Ram Krushna Mangal Karyalay,Pimple Gurav,Pune-411061';
-  const effectiveAgencyState = agencyState.trim() || billDataResponse?.agency?.state || 'Maharashtra';
+  const effectiveAgencyPan = agencyPan.trim() || billDataResponse?.agency?.pan || '';
+  const effectiveAgencyAddress = agencyAddress.trim() || billDataResponse?.agency?.address || '';
+  const effectiveAgencyState = agencyState.trim() || billDataResponse?.agency?.state || '';
   const effectiveSocietyGstin = societyGstin.trim() || '';
-  const effectivePlaceOfSupply = placeOfSupply.trim() || billDataResponse?.society?.placeOfSupply || 'Maharashtra';
+  const effectivePlaceOfSupply = placeOfSupply.trim() || billDataResponse?.society?.placeOfSupply || effectiveAgencyState || '';
 
   const effectiveQuantity = invoiceQuantityOverride !== '' && !isNaN(parseInt(invoiceQuantityOverride))
-    ? Math.max(1, parseInt(invoiceQuantityOverride))
-    : (billDataResponse?.invoice?.quantity ?? (selectedWing !== 'all' ? 2 : (selectedSocietyObj ? 8 : 2)));
+    ? Math.max(0, parseInt(invoiceQuantityOverride))
+    : (billDataResponse?.invoice?.quantity ?? 0);
 
   const effectiveRatePerMonth = invoiceRateOverride !== '' && !isNaN(parseFloat(invoiceRateOverride))
     ? Math.max(0, parseFloat(invoiceRateOverride))
-    : (billDataResponse?.invoice?.ratePerMonth ?? 23000);
+    : (billDataResponse?.invoice?.ratePerMonth ?? 0);
 
   const effectiveTotalDays = invoiceTotalDaysOverride !== '' && !isNaN(parseInt(invoiceTotalDaysOverride))
     ? Math.max(0, parseInt(invoiceTotalDaysOverride))
-    : (billDataResponse?.invoice?.totalDays ?? (effectiveQuantity * (currentDaysInMonth >= 30 ? 28 : currentDaysInMonth)));
+    : (billDataResponse?.invoice?.totalDays ?? 0);
 
   const effectivePerDayRate = currentDaysInMonth > 0
     ? Math.round((effectiveRatePerMonth / currentDaysInMonth) * 100) / 100
-    : 766.67;
+    : 0;
 
+  const billShiftHours = billDataResponse?.invoice?.shiftHours || 8;
   const effectivePerHrRate = invoicePerHrRate !== '' && !isNaN(parseFloat(invoicePerHrRate))
     ? Math.max(0, Math.round(parseFloat(invoicePerHrRate) * 100) / 100)
-    : Math.round((effectivePerDayRate / 8) * 100) / 100;
+    : Math.round((effectivePerDayRate / billShiftHours) * 100) / 100;
 
   const hasWingBreakdown =
     selectedWing === 'all' &&
@@ -1465,10 +1508,10 @@ export default function ReportsPage() {
                   </div>
                 ) : calendarData ? (() => {
                   const selSociety = calendarData.society?.name || societies?.find(s => s.id === societyId)?.name || 'Society';
-                  const selAgency = calendarData.society?.agency?.name || (isSuperAdmin ? agencies?.find(a => a.id === agencyId)?.name : user?.agencyName) || user?.agencyName || 'Alert Space Security';
-                  const selAgencyPhone = calendarData.society?.agency?.phone || '+91 98220 19900';
-                  const selAgencyEmail = calendarData.society?.agency?.email || 'alertspace@gmail.com';
-                  const selSocietyAddress = calendarData.society?.address || 'Pune, Maharashtra';
+                  const selAgency = calendarData.society?.agency?.name || (isSuperAdmin ? agencies?.find(a => a.id === agencyId)?.name : user?.agencyName) || user?.agencyName || 'Security Agency';
+                  const selAgencyPhone = calendarData.society?.agency?.phone || '—';
+                  const selAgencyEmail = calendarData.society?.agency?.email || '—';
+                  const selSocietyAddress = calendarData.society?.address || '—';
                   
                   // Today context
                   const today = new Date();
@@ -2120,7 +2163,7 @@ export default function ReportsPage() {
                           type="number"
                           value={invoiceRateOverride}
                           onChange={e => setInvoiceRateOverride(e.target.value)}
-                          placeholder="23000"
+                          placeholder={String(effectiveRatePerMonth || 0)}
                           step="100"
                           className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:border-emerald-500 focus:outline-none"
                         />
@@ -2258,9 +2301,19 @@ export default function ReportsPage() {
                             Bank Remittance & Tax Details (Fully Customizable)
                           </h4>
                         </div>
-                        <span className="text-[11px] text-slate-400">
-                          Inputs update the invoice and remittance slip in real time
-                        </span>
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <span className="text-[11px] text-slate-400">
+                            Inputs update the invoice in real time
+                          </span>
+                          <button
+                            type="button"
+                            onClick={saveBillingDefaultsToAgency}
+                            disabled={savingBillingDefaults}
+                            className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition-all disabled:opacity-50"
+                          >
+                            {savingBillingDefaults ? 'Saving...' : 'Save Billing Defaults'}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -2272,7 +2325,7 @@ export default function ReportsPage() {
                             type="text"
                             value={bankName}
                             onChange={e => handleBankNameChange(e.target.value)}
-                            placeholder="HDFC Bank Ltd."
+                            placeholder={billDataResponse?.agency?.bankName || 'Enter Bank Name'}
                             className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
                           />
                         </div>
@@ -2285,7 +2338,7 @@ export default function ReportsPage() {
                             type="text"
                             value={accountName}
                             onChange={e => handleAccountNameChange(e.target.value)}
-                            placeholder={effectiveAgencyName}
+                            placeholder={effectiveAccountName || 'Enter Account Name'}
                             className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
                           />
                         </div>
@@ -2298,7 +2351,7 @@ export default function ReportsPage() {
                             type="text"
                             value={accountNo}
                             onChange={e => handleAccountNoChange(e.target.value)}
-                            placeholder="50200067489211"
+                            placeholder={billDataResponse?.agency?.accountNo || 'Enter Account Number'}
                             className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:border-emerald-500 focus:outline-none"
                           />
                         </div>
@@ -2311,7 +2364,7 @@ export default function ReportsPage() {
                             type="text"
                             value={ifscCode}
                             onChange={e => handleIfscCodeChange(e.target.value)}
-                            placeholder="HDFC0001245"
+                            placeholder={billDataResponse?.agency?.ifscCode || 'Enter IFSC Code'}
                             className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:border-emerald-500 focus:outline-none uppercase"
                           />
                         </div>
@@ -2324,7 +2377,7 @@ export default function ReportsPage() {
                             type="text"
                             value={branchName}
                             onChange={e => handleBranchNameChange(e.target.value)}
-                            placeholder="Pimple Gurav, Pune - 411061"
+                            placeholder={billDataResponse?.agency?.branchName || 'Enter Branch Location'}
                             className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
                           />
                         </div>
@@ -2337,7 +2390,7 @@ export default function ReportsPage() {
                             type="text"
                             value={agencyPan}
                             onChange={e => handleAgencyPanChange(e.target.value)}
-                            placeholder="EUBPG6574A"
+                            placeholder={billDataResponse?.agency?.pan || 'Enter PAN No.'}
                             className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:border-emerald-500 focus:outline-none uppercase"
                           />
                         </div>
@@ -2350,7 +2403,7 @@ export default function ReportsPage() {
                             type="text"
                             value={agencyState}
                             onChange={e => setAgencyState(e.target.value)}
-                            placeholder="Maharashtra"
+                            placeholder={billDataResponse?.agency?.state || 'Enter State'}
                             className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
                           />
                         </div>
@@ -2376,7 +2429,7 @@ export default function ReportsPage() {
                             type="text"
                             value={placeOfSupply}
                             onChange={e => setPlaceOfSupply(e.target.value)}
-                            placeholder="Maharashtra"
+                            placeholder={billDataResponse?.society?.placeOfSupply || 'Enter Place of Supply'}
                             className="w-full bg-surface-900/90 border border-surface-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
                           />
                         </div>
@@ -2491,7 +2544,7 @@ export default function ReportsPage() {
                           <div className="grid grid-cols-[90px_1fr] gap-1">
                             <span className="text-neutral-800">Address</span>
                             <span className="text-black">
-                              : {billDataResponse?.society?.address || selectedSocietyObj?.address || 'Near S. B. Patil Public School, Ravet, Pimpri Chinchwad, Pune, Maharashtra'}
+                              : {billDataResponse?.society?.address || selectedSocietyObj?.address || ''}
                             </span>
                           </div>
                           <div className="grid grid-cols-[90px_1fr] gap-1">

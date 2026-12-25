@@ -36,6 +36,15 @@ const createSchema = z.object({
   banner_url: z.string().optional(),
   footer_url: z.string().optional(),
   background_url: z.string().optional(),
+  pan_number: z.string().optional(),
+  gstin: z.string().optional(),
+  state: z.string().optional(),
+  bank_name: z.string().optional(),
+  account_name: z.string().optional(),
+  account_number: z.string().optional(),
+  ifsc_code: z.string().optional(),
+  branch_name: z.string().optional(),
+  default_monthly_rate: z.number().min(0).optional(),
   status: z.enum(['active', 'inactive', 'suspended']).default('active'),
 });
 

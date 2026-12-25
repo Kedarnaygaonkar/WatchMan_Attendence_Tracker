@@ -286,65 +286,106 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    // Determine Date Range
+    // Determine Date Range (IST-aware boundaries)
     let start: Date;
     let end: Date;
 
     if (startDate) {
-      start = new Date(startDate as string);
-      start.setHours(0, 0, 0, 0);
+      start = new Date(`${startDate as string}T00:00:00+05:30`);
+      if (isNaN(start.getTime())) {
+        start = new Date(startDate as string);
+        start.setHours(0, 0, 0, 0);
+      }
     } else {
-      // Default to 1st of current month
       const now = new Date();
-      start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      const istNow = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+      start = new Date(`${istNow.getFullYear()}-${String(istNow.getMonth() + 1).padStart(2, '0')}-01T00:00:00+05:30`);
     }
 
     if (endDate) {
-      end = new Date(endDate as string);
-      end.setHours(23, 59, 59, 999);
+      end = new Date(`${endDate as string}T23:59:59.999+05:30`);
+      if (isNaN(end.getTime())) {
+        end = new Date(endDate as string);
+        end.setHours(23, 59, 59, 999);
+      }
     } else {
-      // Default to today end of day
       end = new Date();
       end.setHours(23, 59, 59, 999);
     }
 
-    // Total calendar days in range
-    const diffTime = Math.abs(end.getTime() - start.getTime());
-    const totalDaysInRange = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    // Total calendar days in range (inclusive)
+    const startIstStr = start.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const endIstStr = end.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const [sYr, sMo, sDy] = startIstStr.split('-').map(Number);
+    const [eYr, eMo, eDy] = endIstStr.split('-').map(Number);
+    const startUtcDay = Date.UTC(sYr, sMo - 1, sDy);
+    const endUtcDay = Date.UTC(eYr, eMo - 1, eDy);
+    const totalDaysInRange = Math.max(1, Math.round((endUtcDay - startUtcDay) / 86400000) + 1);
 
     // 1. Fetch attendance records for this watchman where status is present or late
     const attendanceRecords = await Attendance.find({
       watchman_id: watchman._id,
-      attendance_date: { $gte: start, $lte: end },
+      $or: [
+        { attendance_date: { $gte: start, $lte: end } },
+        { check_in_time: { $gte: start, $lte: end } },
+      ],
       status: { $in: ['present', 'late'] },
     })
       .populate('society_id', 'name address')
-      .populate('shift_id', 'name start_time end_time')
-      .sort({ attendance_date: 1 })
+      .populate('shift_id', 'name start_time end_time duration_hours is_overnight')
+      .sort({ attendance_date: 1, check_in_time: 1 })
       .lean();
 
-    // Group by unique calendar date (YYYY-MM-DD)
+    function parseShiftHours(shift: any): number {
+      if (!shift) return 8;
+      if (shift.duration_hours && shift.duration_hours > 0) return Number(shift.duration_hours);
+      if (shift.start_time && shift.end_time) {
+        const [sh, sm] = String(shift.start_time).split(':').map(Number);
+        const [eh, em] = String(shift.end_time).split(':').map(Number);
+        if (!isNaN(sh) && !isNaN(eh)) {
+          let diff = (eh * 60 + (em || 0)) - (sh * 60 + (sm || 0));
+          if (diff <= 0 || shift.is_overnight) diff += 1440;
+          const hrs = Math.round((diff / 60) * 100) / 100;
+          if (hrs > 0 && hrs <= 24) return hrs;
+        }
+      }
+      return 8;
+    }
+
+    // Group by unique IST calendar date (YYYY-MM-DD)
     const presentDatesMap = new Map<string, any>();
+    let shiftHoursSum = 0;
+    let shiftHoursCount = 0;
 
     attendanceRecords.forEach((att: any) => {
-      const d = new Date(att.attendance_date);
-      const dateKey = d.toISOString().split('T')[0];
+      const refDate = new Date(att.attendance_date || att.check_in_time);
+      const dateKey = refDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      const [dYear, dMonth, dDay] = dateKey.split('-').map(Number);
+      const daysInRecordMonth = new Date(dYear, dMonth, 0).getDate();
       const recOt = Number(att.overtime_hours || 0);
+      const shiftHrs = parseShiftHours(att.shift_id);
+      shiftHoursSum += shiftHrs;
+      shiftHoursCount += 1;
 
       if (!presentDatesMap.has(dateKey)) {
+        const utcDateObj = new Date(Date.UTC(dYear, dMonth - 1, dDay));
         const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
         const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        const formatted = `${d.getDate().toString().padStart(2, '0')} ${monthNames[d.getMonth()]} ${d.getFullYear()} (${dayNames[d.getDay()]})`;
+        const formatted = `${String(dDay).padStart(2, '0')} ${monthNames[dMonth - 1]} ${dYear} (${dayNames[utcDateObj.getUTCDay()]})`;
 
         presentDatesMap.set(dateKey, {
           date: dateKey,
           formattedDate: formatted,
-          day: d.getDate(),
-          dayOfWeek: dayNames[d.getDay()],
-          societyName: att.society_id?.name || 'Assigned Society',
-          shiftName: att.shift_id?.name || 'Regular Shift',
-          checkInTime: att.check_in_time ? new Date(att.check_in_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Verified',
-          checkOutTime: att.check_out_time ? new Date(att.check_out_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Active',
+          day: dDay,
+          month: dMonth,
+          year: dYear,
+          daysInMonth: daysInRecordMonth,
+          dayOfWeek: dayNames[utcDateObj.getUTCDay()],
+          societyName: att.society_id?.name || 'Society',
+          shiftName: att.shift_id?.name || 'Shift',
+          shiftHours: shiftHrs,
+          checkInTime: att.check_in_time ? new Date(att.check_in_time).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : 'Verified',
+          checkOutTime: att.check_out_time ? new Date(att.check_out_time).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : 'Active',
           durationMinutes: att.duration_minutes || null,
           overtimeHours: recOt,
           hasOvertime: recOt > 0 || Boolean(att.has_overtime),
@@ -416,33 +457,43 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
 
     const totalDeductions = clothesTotal + foodTotal + advanceTotal + travelTotal + medicalTotal + otherDeductionsTotal;
 
-    // 3. Compute Salary Calculations based on Monthly Wage
+    // 3. Compute Salary Calculations based on Monthly Wage & Actual Calendar Month Days
     let baseMonthlyWage: number;
     if (monthlyWageOverride !== undefined && monthlyWageOverride !== '') {
       baseMonthlyWage = Math.abs(Number(monthlyWageOverride));
     } else if (dailyWageOverride !== undefined && dailyWageOverride !== '') {
       baseMonthlyWage = Math.abs(Number(dailyWageOverride)) * 30;
-    } else if (watchman.monthly_wage && watchman.monthly_wage > 0) {
+    } else if (watchman.monthly_wage !== undefined && watchman.monthly_wage > 0) {
       baseMonthlyWage = watchman.monthly_wage;
-    } else if (watchman.daily_wage && watchman.daily_wage > 0) {
+    } else if (watchman.daily_wage !== undefined && watchman.daily_wage > 0) {
       baseMonthlyWage = watchman.daily_wage > 2000 ? watchman.daily_wage : watchman.daily_wage * 30;
     } else {
-      baseMonthlyWage = 15000;
+      baseMonthlyWage = 0;
     }
 
-    const effectiveDailyRate = totalDaysInRange > 0
-      ? Math.round((baseMonthlyWage / totalDaysInRange) * 100) / 100
-      : Math.round((baseMonthlyWage / 30) * 100) / 100;
+    // Calculate earned basic wage per present day using the actual calendar days of THAT day's month (28/29/30/31)
+    // so multi-month or partial-month date ranges never distort the monthly wage rate.
+    const defaultMonthDays = new Date(sYr, sMo, 0).getDate();
+    const rawEarnedBasic = presentDates.reduce((sum, d) => {
+      const mDays = d.daysInMonth || defaultMonthDays;
+      return sum + (baseMonthlyWage / mDays);
+    }, 0);
 
-    const earnedBasicWage = totalDaysInRange > 0
-      ? Math.round((baseMonthlyWage / totalDaysInRange) * presentDaysCount)
-      : Math.round(presentDaysCount * (baseMonthlyWage / 30));
+    const earnedBasicWage = Math.round(rawEarnedBasic);
+    const effectiveDailyRate = presentDaysCount > 0
+      ? Math.round((rawEarnedBasic / presentDaysCount) * 100) / 100
+      : Math.round((baseMonthlyWage / defaultMonthDays) * 100) / 100;
+
+    // Derive shift hours from guard's actual attended shift(s) or default 8h
+    const shiftHoursUsed = shiftHoursCount > 0
+      ? Math.round((shiftHoursSum / shiftHoursCount) * 100) / 100
+      : 8;
 
     const otRateOverride = req.query.otRateOverride as string | undefined;
     const effectiveHourlyRate =
       otRateOverride !== undefined && otRateOverride !== '' && !isNaN(Number(otRateOverride))
         ? Math.max(0, Math.round(Number(otRateOverride) * 100) / 100)
-        : Math.round((effectiveDailyRate / 8) * 100) / 100;
+        : Math.round((effectiveDailyRate / shiftHoursUsed) * 100) / 100;
     const overtimePay = Math.round(totalOvertimeHours * effectiveHourlyRate);
 
     const grossSalary = earnedBasicWage + overtimePay + totalAllowances;
@@ -496,8 +547,8 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
         society: assignment?.society_id || null,
         shift: assignment?.shift_id || null,
         period: {
-          startDate: start.toISOString().split('T')[0],
-          endDate: end.toISOString().split('T')[0],
+          startDate: startIstStr,
+          endDate: endIstStr,
           totalDaysInRange,
         },
         attendanceSummary: {
@@ -512,6 +563,7 @@ router.get('/salary-slip', async (req: Request, res: Response): Promise<void> =>
           monthlyWageRate: baseMonthlyWage,
           effectiveDailyRate,
           dailyWageRate: Math.round(effectiveDailyRate),
+          shiftHoursUsed,
           effectiveHourlyRate,
           totalOvertimeHours,
           overtimePay,
