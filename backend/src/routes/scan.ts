@@ -427,7 +427,7 @@ router.post(
         $or: [{ check_out_time: null }, { check_out_time: { $exists: false } }],
       },
       { $set: updateSet },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updatedRecord) throw new AppError('Already checked out today', 409);
 

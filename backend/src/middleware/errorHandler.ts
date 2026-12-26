@@ -16,7 +16,7 @@ export function errorHandler(
   let statusCode = err.statusCode || 500;
   let message = err.message || 'An error occurred';
 
-  // Normalize Mongoose / MongoDB / Multer errors into clean 4xx operational responses
+  // Normalize Mongoose / MongoDB / Multer errors into clean 4xx or 503 responses
   if (err.code === 11000) {
     statusCode = 409;
     message = 'Duplicate record already exists for this entry.';
@@ -29,6 +29,14 @@ export function errorHandler(
   } else if (err.name === 'MulterError') {
     statusCode = 400;
     message = err.message || 'Invalid file upload.';
+  } else if (
+    err.name === 'MongoNetworkError' ||
+    err.name === 'MongoNetworkTimeoutError' ||
+    err.name === 'MongoServerSelectionError' ||
+    err.name === 'MongoWaitQueueTimeoutError'
+  ) {
+    statusCode = 503;
+    message = 'Service temporarily busy. Please try again in a moment.';
   }
 
   const isWatchman = req.user?.role === 'watchman';
@@ -48,7 +56,12 @@ export function errorHandler(
   if (statusCode >= 500) {
     res.status(statusCode).json({
       success: false,
-      message: config.isDev ? `Server Error: ${message}` : 'Internal server error. Please try again.',
+      message:
+        statusCode === 503
+          ? message
+          : config.isDev
+            ? `Server Error: ${message}`
+            : 'Internal server error. Please try again.',
     });
     return;
   }

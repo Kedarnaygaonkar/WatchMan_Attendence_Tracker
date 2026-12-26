@@ -25,8 +25,8 @@ export const connectDB = async (): Promise<boolean> => {
   }
 
   const connectOptions: mongoose.ConnectOptions = {
-    maxPoolSize: process.env.VERCEL === '1' ? 5 : 20,
-    minPoolSize: 0,
+    maxPoolSize: process.env.VERCEL === '1' ? 3 : 20,
+    minPoolSize: 1,
     maxIdleTimeMS: 60000,
     serverSelectionTimeoutMS: 5000,
     connectTimeoutMS: 5000,

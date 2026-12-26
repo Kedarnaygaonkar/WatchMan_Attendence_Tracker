@@ -246,7 +246,24 @@ const TRANSLATIONS = {
 
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
-const scanHttp = axios.create({ baseURL: API, timeout: 20000 });
+const scanHttp = axios.create({ baseURL: API, timeout: 25000 });
+
+// Automatically retry transient 502/503/504 or network blips on safe/idempotent scan endpoints
+scanHttp.interceptors.response.use(undefined, async (error) => {
+  const cfg = error.config as (typeof error.config & { _retryCount?: number }) | undefined;
+  const status = error.response?.status;
+  const isTransient = !error.response || status === 502 || status === 503 || status === 504;
+  const url = String(cfg?.url || '');
+  const isSafeRetry = cfg?.method === 'get' || url.includes('/scan/lookup');
+
+  if (cfg && isTransient && isSafeRetry && (cfg._retryCount ?? 0) < 2) {
+    cfg._retryCount = (cfg._retryCount ?? 0) + 1;
+    const delayMs = 350 * cfg._retryCount + Math.floor(Math.random() * 250);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    return scanHttp(cfg);
+  }
+  return Promise.reject(error);
+});
 const MODELS_PATH = '/models';
 const FACE_MATCH_THRESHOLD = 0.45;
 
