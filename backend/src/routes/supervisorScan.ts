@@ -5,6 +5,7 @@ import { getDistance } from 'geolib';
 import { Agency, Society, Supervisor, SupervisorVisit } from '../models';
 import { asyncHandler, AppError } from '../middleware/errorHandler';
 import { uploadBase64Image } from '../utils/blobStorage';
+import { getIstDayBounds } from '../utils/dateTime';
 
 const router = Router();
 // ⚠️ ALL routes here are PUBLIC — accessed via the agency's supervisor check-in URL
@@ -83,16 +84,13 @@ router.post(
       throw new AppError('Supervisor ID not found or inactive in this agency', 404);
     }
 
-    // Fetch today's visits for this supervisor
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const tomorrowStart = new Date(todayStart);
-    tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+    // Fetch today's visits for this supervisor (IST day window)
+    const { start: todayStart, end: todayEnd } = getIstDayBounds();
 
     const todaysVisits = await SupervisorVisit.find({
       agency_id: agency._id,
       supervisor_id: supervisor._id,
-      visit_time: { $gte: todayStart, $lt: tomorrowStart },
+      visit_time: { $gte: todayStart, $lte: todayEnd },
     })
       .populate<{ society_id: any }>('society_id', 'name address')
       .sort({ visit_time: -1 })
@@ -237,7 +235,7 @@ router.post(
     }
 
     const now = new Date();
-    const visitDate = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+    const { attendanceDateUtcMidnight: visitDate } = getIstDayBounds(now);
     const uploadedSelfieUrl = await uploadBase64Image(selfie_url, 'supervisor-selfies', supervisor.employee_id);
 
     const visit = await SupervisorVisit.create({

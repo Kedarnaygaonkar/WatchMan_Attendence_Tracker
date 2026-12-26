@@ -54,6 +54,7 @@ watchmanSchema.plugin(toJSON);
 
 // Indexes
 watchmanSchema.index({ agency_id: 1, employee_id: 1 }, { unique: true });
+watchmanSchema.index({ agency_id: 1, status: 1 });
 watchmanSchema.index({ user_id: 1 });
 
 export const Watchman = mongoose.model<IWatchman>('Watchman', watchmanSchema);

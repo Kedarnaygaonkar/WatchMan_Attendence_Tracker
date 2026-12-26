@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import rateLimit from 'express-rate-limit';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { config } from '../config';
@@ -12,6 +13,15 @@ import { User, Agency, Watchman, PasswordResetOtp } from '../models';
 import { sendPasswordResetOtpEmail } from '../utils/mailer';
 
 const router = Router();
+
+// Brute-force protection strictly on login & OTP/password reset routes (not /refresh or /me)
+const authAttemptLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many login or reset attempts. Please wait 15 minutes.' },
+});
 
 const loginSchema = z.object({
   email: z.string().email('Invalid email'),
@@ -35,6 +45,7 @@ function generateTokens(payload: JwtPayload) {
  */
 router.post(
   '/login',
+  authAttemptLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const parse = loginSchema.safeParse(req.body);
     if (!parse.success) {
@@ -254,6 +265,7 @@ const resetPasswordSchema = z.object({
  */
 router.post(
   '/forgot-password',
+  authAttemptLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const parse = forgotPasswordSchema.safeParse(req.body);
     if (!parse.success) {
@@ -336,6 +348,7 @@ router.post(
  */
 router.post(
   '/verify-reset-otp',
+  authAttemptLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const parse = verifyOtpSchema.safeParse(req.body);
     if (!parse.success) {
@@ -404,6 +417,7 @@ router.post(
  */
 router.post(
   '/reset-password',
+  authAttemptLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const parse = resetPasswordSchema.safeParse(req.body);
     if (!parse.success) {

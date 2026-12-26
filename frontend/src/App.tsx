@@ -1,4 +1,4 @@
-import React, { lazy, Suspense } from 'react';
+import React, { Component, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
@@ -8,22 +8,74 @@ import { useAuthStore } from './stores/authStore';
 import LoginPage from './pages/auth/LoginPage';
 import AgencyLayout from './pages/agency/AgencyLayout';
 
+// Automatic recovery when a new Vercel deployment invalidates old lazy JS chunks
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      const mod = await factory();
+      sessionStorage.removeItem('chunk_reload_retried');
+      return mod;
+    } catch (err) {
+      if (!sessionStorage.getItem('chunk_reload_retried')) {
+        sessionStorage.setItem('chunk_reload_retried', '1');
+        window.location.reload();
+        return new Promise<never>(() => {});
+      }
+      throw err;
+    }
+  });
+}
+
+class AppErrorBoundary extends Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6 text-center">
+          <div className="max-w-md bg-white border border-slate-200 rounded-2xl p-6 shadow-md space-y-3">
+            <h2 className="text-lg font-bold text-slate-900">Something went wrong</h2>
+            <p className="text-xs text-slate-600">{this.state.message}</p>
+            <button
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
+            >
+              Reload Page
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // Route-level code splitting so mobile QR scans & initial load stay fast
-const ScanPage = lazy(() => import('./pages/scan/ScanPage'));
-const SupervisorScanPage = lazy(() => import('./pages/scan/SupervisorScanPage'));
-const AgencyDashboard = lazy(() => import('./pages/agency/AgencyDashboard'));
-const AgenciesPage = lazy(() => import('./pages/agency/AgenciesPage'));
-const SocietiesPage = lazy(() => import('./pages/agency/SocietiesPage'));
-const WatchmenPage = lazy(() => import('./pages/agency/WatchmenPage'));
-const SupervisorsPage = lazy(() => import('./pages/agency/SupervisorsPage'));
-const ShiftsPage = lazy(() => import('./pages/agency/ShiftsPage'));
-const AssignmentsPage = lazy(() => import('./pages/agency/AssignmentsPage'));
-const AttendancePage = lazy(() => import('./pages/agency/AttendancePage'));
-const ReplacementsPage = lazy(() => import('./pages/agency/ReplacementsPage'));
-const ReportsPage = lazy(() => import('./pages/agency/ReportsPage'));
-const GatesPage = lazy(() => import('./pages/agency/GatesPage'));
-const DeliveryPage = lazy(() => import('./pages/agency/DeliveryPage'));
-const ExpensesPage = lazy(() => import('./pages/agency/ExpensesPage'));
+const ScanPage = lazyWithRetry(() => import('./pages/scan/ScanPage'));
+const SupervisorScanPage = lazyWithRetry(() => import('./pages/scan/SupervisorScanPage'));
+const AgencyDashboard = lazyWithRetry(() => import('./pages/agency/AgencyDashboard'));
+const AgenciesPage = lazyWithRetry(() => import('./pages/agency/AgenciesPage'));
+const SocietiesPage = lazyWithRetry(() => import('./pages/agency/SocietiesPage'));
+const WatchmenPage = lazyWithRetry(() => import('./pages/agency/WatchmenPage'));
+const SupervisorsPage = lazyWithRetry(() => import('./pages/agency/SupervisorsPage'));
+const ShiftsPage = lazyWithRetry(() => import('./pages/agency/ShiftsPage'));
+const AssignmentsPage = lazyWithRetry(() => import('./pages/agency/AssignmentsPage'));
+const AttendancePage = lazyWithRetry(() => import('./pages/agency/AttendancePage'));
+const ReplacementsPage = lazyWithRetry(() => import('./pages/agency/ReplacementsPage'));
+const ReportsPage = lazyWithRetry(() => import('./pages/agency/ReportsPage'));
+const GatesPage = lazyWithRetry(() => import('./pages/agency/GatesPage'));
+const DeliveryPage = lazyWithRetry(() => import('./pages/agency/DeliveryPage'));
+const ExpensesPage = lazyWithRetry(() => import('./pages/agency/ExpensesPage'));
 
 function PageLoader() {
   return (
@@ -39,7 +91,8 @@ const queryClient = new QueryClient({
       staleTime: 30 * 1000, // 30 seconds fresh cache - page navigation is INSTANT!
       gcTime: 5 * 60 * 1000, // keep cached data in memory for 5 minutes
       refetchOnWindowFocus: false, // avoid background refetch freezes
-      retry: 1,
+      retry: 2,
+      retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 4000),
     },
   },
 });
@@ -78,8 +131,9 @@ function RoleRedirect() {
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
         <Suspense fallback={<PageLoader />}>
           <Routes>
           {/* Root redirect */}
@@ -153,20 +207,21 @@ export default function App() {
         </Suspense>
       </BrowserRouter>
 
-      <Toaster
-        position="top-center"
-        toastOptions={{
-          style: {
-            background: '#1e293b',
-            color: '#f1f5f9',
-            border: '1px solid #334155',
-            borderRadius: '12px',
-            fontFamily: 'Inter, sans-serif',
-          },
-          success: { iconTheme: { primary: '#22c55e', secondary: '#1e293b' } },
-          error: { iconTheme: { primary: '#ef4444', secondary: '#1e293b' } },
-        }}
-      />
-    </QueryClientProvider>
+        <Toaster
+          position="top-center"
+          toastOptions={{
+            style: {
+              background: '#1e293b',
+              color: '#f1f5f9',
+              border: '1px solid #334155',
+              borderRadius: '12px',
+              fontFamily: 'Inter, sans-serif',
+            },
+            success: { iconTheme: { primary: '#22c55e', secondary: '#1e293b' } },
+            error: { iconTheme: { primary: '#ef4444', secondary: '#1e293b' } },
+          }}
+        />
+      </QueryClientProvider>
+    </AppErrorBoundary>
   );
 }

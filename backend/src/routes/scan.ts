@@ -4,9 +4,13 @@ import { Gate, Watchman, Attendance, Shift, Assignment, Agency } from '../models
 import { asyncHandler, AppError } from '../middleware/errorHandler';
 import { getDistance } from 'geolib';
 import { uploadBase64Image } from '../utils/blobStorage';
+import { getIstDayBounds, getMinutesAfterShiftStartIst } from '../utils/dateTime';
 
 const router = Router();
 // ⚠️ ALL routes here are PUBLIC — no authenticate middleware
+
+// Short 20s in-memory cache for static QR portal metadata (collapses shift-change DB spikes)
+const scanMetaCache = new Map<string, { payload: any; expiresAt: number }>();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/scan/:token
@@ -14,52 +18,71 @@ const router = Router();
 router.get(
   '/:token',
   asyncHandler(async (req: Request, res: Response) => {
-    const gate = await Gate.findOne({ qr_token: req.params.token, is_active: true })
+    const token = req.params.token;
+    const cached = scanMetaCache.get(token);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+      res.json({ success: true, data: cached.payload });
+      return;
+    }
+
+    const gate = await Gate.findOne({ qr_token: token, is_active: true })
       .populate<{ society_id: any }>('society_id', 'name address wings gates geofence_radius latitude longitude')
       .lean();
 
     if (!gate) throw new AppError('Invalid or expired QR code', 404);
 
     const society = gate.society_id as any;
-    const shifts = (await Shift.find({
-      agency_id: gate.agency_id,
-      is_active: true,
-      shift_type: { $ne: 'overtime' },
-    }).lean()).filter(
+    const [rawShifts, agency] = await Promise.all([
+      Shift.find({
+        agency_id: gate.agency_id,
+        is_active: true,
+        shift_type: { $ne: 'overtime' },
+      })
+        .select('name start_time end_time is_overnight')
+        .lean(),
+      Agency.findById(gate.agency_id)
+        .select('name logo_url banner_url footer_url background_url')
+        .lean(),
+    ]);
+
+    const shifts = rawShifts.filter(
       (s) => !s.name?.toLowerCase().includes('overtime') && Boolean(s.start_time || s.end_time)
     );
-    const agency = await Agency.findById(gate.agency_id).lean();
 
-    res.json({
-      success: true,
-      data: {
-        gate: { id: gate._id, name: gate.name },
-        society: {
-          id: society._id,
-          name: society.name,
-          address: society.address,
-          wings: society.wings || [],
-          gates: society.gates || [],
-          latitude: society.latitude,
-          longitude: society.longitude,
-          geofence_radius: society.geofence_radius,
-        },
-        shifts: shifts.map((s) => ({
-          id: s._id,
-          name: s.name,
-          start_time: s.start_time,
-          end_time: s.end_time,
-          is_overnight: s.is_overnight,
-        })),
-        agency: {
-          logo_url: agency?.logo_url || null,
-          name: agency?.name || null,
-          banner_url: agency?.banner_url || null,
-          footer_url: agency?.footer_url || null,
-          background_url: agency?.background_url || null
-        }
+    const payload = {
+      gate: { id: gate._id, name: gate.name },
+      society: {
+        id: society._id,
+        name: society.name,
+        address: society.address,
+        wings: society.wings || [],
+        gates: society.gates || [],
+        latitude: society.latitude,
+        longitude: society.longitude,
+        geofence_radius: society.geofence_radius,
       },
-    });
+      shifts: shifts.map((s) => ({
+        id: s._id,
+        name: s.name,
+        start_time: s.start_time,
+        end_time: s.end_time,
+        is_overnight: s.is_overnight,
+      })),
+      agency: {
+        logo_url: agency?.logo_url || null,
+        name: agency?.name || null,
+        banner_url: agency?.banner_url || null,
+        footer_url: agency?.footer_url || null,
+        background_url: agency?.background_url || null,
+      },
+    };
+
+    if (scanMetaCache.size > 500) scanMetaCache.clear();
+    scanMetaCache.set(token, { payload, expiresAt: Date.now() + 20_000 });
+
+    res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+    res.json({ success: true, data: payload });
   })
 );
 
@@ -85,16 +108,29 @@ router.post(
 
     // No assignment check — any watchman belonging to this agency can mark attendance at any society
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
+    const now = new Date();
+    const { start: todayStart, end: todayEnd } = getIstDayBounds(now);
+    const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
-    const existingRecord = await Attendance.findOne({
+    // First check for any open shift check-in within the last 24h (supports overnight Night Shift checkouts!)
+    let existingRecord = await Attendance.findOne({
       watchman_id: watchman._id,
       society_id: gate.society_id,
-      check_in_time: { $gte: today, $lt: tomorrow },
-    }).lean();
+      check_in_time: { $gte: twentyFourHoursAgo },
+      $or: [{ check_out_time: null }, { check_out_time: { $exists: false } }],
+    })
+      .sort({ check_in_time: -1 })
+      .lean();
+
+    if (!existingRecord) {
+      existingRecord = await Attendance.findOne({
+        watchman_id: watchman._id,
+        society_id: gate.society_id,
+        check_in_time: { $gte: todayStart, $lte: todayEnd },
+      })
+        .sort({ check_in_time: -1 })
+        .lean();
+    }
 
     res.json({
       success: true,
@@ -194,7 +230,9 @@ router.post(
       employee_id: employee_id.trim().toUpperCase(),
       agency_id: gate.agency_id,
       status: 'active',
-    }).lean();
+    })
+      .select('-face_descriptor')
+      .lean();
     if (!watchman) throw new AppError('Guard ID not found or inactive', 404);
 
     if (watchman.face_registered && face_verified !== true) {
@@ -206,17 +244,14 @@ router.post(
 
     // No assignment check — any watchman of this agency can check in at any society
 
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
+    const now = new Date();
+    const { start: todayStart, end: todayEnd, attendanceDateUtcMidnight } = getIstDayBounds(now);
 
     const duplicate = await Attendance.findOne({
       watchman_id: watchman._id,
       society_id: gate.society_id,
-      check_in_time: { $gte: today, $lt: tomorrow },
-    });
+      check_in_time: { $gte: todayStart, $lte: todayEnd },
+    }).select('_id').lean();
     if (duplicate) throw new AppError('Already checked in today for this society', 409);
 
     // Calculate distance if GPS provided
@@ -235,11 +270,7 @@ router.post(
       throw new AppError('GPS location is required to mark attendance', 400);
     }
 
-    const now = new Date();
-    const [shiftH, shiftM] = shift.start_time.split(':').map(Number);
-    const shiftStart = new Date();
-    shiftStart.setHours(shiftH, shiftM, 0, 0);
-    const diffMinutes = (now.getTime() - shiftStart.getTime()) / 60000;
+    const diffMinutes = getMinutesAfterShiftStartIst(now, shift.start_time);
     const isLate = diffMinutes > shift.late_threshold_minutes;
 
     const uploadedSelfieUrl = await uploadBase64Image(selfie_url, 'watchman-selfies', watchman.employee_id);
@@ -250,7 +281,7 @@ router.post(
       society_id: society._id,
       gate_id: gate._id,
       shift_id: shift._id,
-      attendance_date: today,
+      attendance_date: attendanceDateUtcMidnight,
       check_in_time: now,
       selfie_url: uploadedSelfieUrl ?? undefined,
       latitude: latitude ?? undefined,
@@ -317,34 +348,52 @@ router.post(
       employee_id: employee_id.trim().toUpperCase(),
       agency_id: gate.agency_id,
       status: 'active',
-    }).lean();
+    })
+      .select('-face_descriptor')
+      .lean();
     if (!watchman) throw new AppError('Guard ID not found or inactive', 404);
 
     if (watchman.face_registered && face_verified !== true) {
       throw new AppError('Face verification is required to check out', 403);
     }
 
-    const todayObj = new Date();
-    todayObj.setHours(0, 0, 0, 0);
+    const now = new Date();
+    const { start: todayStart, end: todayEnd } = getIstDayBounds(now);
+    const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
-    // No assignment check — any watchman belonging to this agency can checkout from any society
-
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-
-    const record = await Attendance.findOne({
+    // Match open check-in from last 24h (supports overnight shifts) or today's IST check-in
+    let record = await Attendance.findOne({
       watchman_id: watchman._id,
       society_id: (gate.society_id as any)._id,
-      check_in_time: { $gte: today, $lt: tomorrow },
-    });
+      check_in_time: { $gte: twentyFourHoursAgo },
+      $or: [{ check_out_time: null }, { check_out_time: { $exists: false } }],
+    }).sort({ check_in_time: -1 });
+
+    if (!record) {
+      record = await Attendance.findOne({
+        watchman_id: watchman._id,
+        society_id: (gate.society_id as any)._id,
+        check_in_time: { $gte: todayStart, $lte: todayEnd },
+      }).sort({ check_in_time: -1 });
+    }
 
     if (!record) throw new AppError('No check-in found for today', 404);
     if ((record as any).check_out_time) throw new AppError('Already checked out today', 409);
 
-    const now = new Date();
+    // Validate GPS distance BEFORE uploading selfie or writing checkout
+    let dist: number | undefined;
+    if (latitude && longitude && (gate.society_id as any).latitude) {
+      dist = getDistance(
+        { latitude, longitude },
+        { latitude: (gate.society_id as any).latitude, longitude: (gate.society_id as any).longitude }
+      );
+      if (dist > (gate.society_id as any).geofence_radius) {
+        throw new AppError(`You are ${Math.round(dist)}m away from the society. You must be inside to mark attendance.`, 400);
+      }
+    } else {
+      throw new AppError('GPS location is required to checkout', 400);
+    }
+
     const durationMs = now.getTime() - record.check_in_time.getTime();
     const durationMinutes = Math.round(durationMs / 60000);
     const uploadedCheckoutSelfieUrl = await uploadBase64Image(selfie_url, 'watchman-selfies', `${watchman.employee_id}-out`);
@@ -352,37 +401,30 @@ router.post(
     const finalHasOvertime = Boolean(has_overtime && (overtime_hours ?? 0) > 0);
     const finalOvertimeHours = finalHasOvertime ? Number(overtime_hours || 0) : 0;
 
-    record.set('check_out_time', now);
-    record.set('check_out_selfie_url', uploadedCheckoutSelfieUrl || null);
-    record.set('check_out_latitude', latitude || null);
-    record.set('check_out_longitude', longitude || null);
-    record.set('duration_minutes', durationMinutes);
-    record.set('has_overtime', finalHasOvertime);
-    record.set('overtime_hours', finalOvertimeHours);
-    if (face_verified !== undefined) record.set('face_verified', face_verified);
-    if (face_match_score !== undefined) record.set('face_match_score', face_match_score);
-    
-    // Check GPS distance on checkout too (optional but useful)
-    if (latitude && longitude && (gate.society_id as any).latitude) {
-       const dist = getDistance(
-         { latitude, longitude },
-         { latitude: (gate.society_id as any).latitude, longitude: (gate.society_id as any).longitude }
-       );
-       
-       if (dist > (gate.society_id as any).geofence_radius) {
-         throw new AppError(`You are ${Math.round(dist)}m away from the society. You must be inside to mark attendance.`, 400);
-       }
-       
-       record.set('distance_from_society', dist);
-    } else {
-      throw new AppError('GPS location is required to checkout', 400);
-    }
-    
-    if (face_verified === false) {
-      record.set('verification_status', 'review_required');
-    }
+    const updateSet: Record<string, any> = {
+      check_out_time: now,
+      check_out_selfie_url: uploadedCheckoutSelfieUrl || null,
+      check_out_latitude: latitude || null,
+      check_out_longitude: longitude || null,
+      duration_minutes: durationMinutes,
+      has_overtime: finalHasOvertime,
+      overtime_hours: finalOvertimeHours,
+      distance_from_society: dist,
+    };
+    if (face_verified !== undefined) updateSet.face_verified = face_verified;
+    if (face_match_score !== undefined) updateSet.face_match_score = face_match_score;
+    if (face_verified === false) updateSet.verification_status = 'review_required';
 
-    await record.save();
+    // Atomic conditional update prevents concurrent double-tap checkout race conditions
+    const updatedRecord = await Attendance.findOneAndUpdate(
+      {
+        _id: record._id,
+        $or: [{ check_out_time: null }, { check_out_time: { $exists: false } }],
+      },
+      { $set: updateSet },
+      { new: true }
+    );
+    if (!updatedRecord) throw new AppError('Already checked out today', 409);
 
     const hours = Math.floor(durationMinutes / 60);
     const mins = durationMinutes % 60;
@@ -392,9 +434,9 @@ router.post(
       success: true,
       message: `Checked out successfully! Shift duration: ${hours}h ${mins}m${overtimeText}`,
       data: {
-        attendance_id: record._id,
+        attendance_id: updatedRecord._id,
         watchman_name: watchman.full_name,
-        check_in_time: record.check_in_time,
+        check_in_time: updatedRecord.check_in_time,
         check_out_time: now,
         duration_minutes: durationMinutes,
         has_overtime: finalHasOvertime,

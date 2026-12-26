@@ -37,6 +37,6 @@ const shiftSchema = new Schema<IShift>(
 shiftSchema.plugin(toJSON);
 
 // Indexes
-shiftSchema.index({ agency_id: 1 });
+shiftSchema.index({ agency_id: 1, is_active: 1, shift_type: 1 });
 
 export const Shift = mongoose.model<IShift>('Shift', shiftSchema);

@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
+import mongoose from 'mongoose';
 import path from 'path';
 import { config } from './config';
 import { errorHandler } from './middleware/errorHandler';
@@ -33,8 +34,20 @@ const app = express();
 app.set('trust proxy', 1);
 
 // ── Database Connection Middleware (Serverless Safe) ──
-app.use(async (_req, _res, next) => {
-  await connectDB();
+app.use(async (req, res, next) => {
+  if (req.path === '/' || req.path === '/api/health') {
+    await connectDB();
+    next();
+    return;
+  }
+  const connected = await connectDB();
+  if (!connected) {
+    res.status(503).json({
+      success: false,
+      message: 'Service temporarily unavailable (database connection pending). Please retry.',
+    });
+    return;
+  }
   next();
 });
 
@@ -58,16 +71,20 @@ app.use(cors({
 }));
 
 // ── Rate limiting ─────────────────────────────────────────────────────
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20, // Max 20 login attempts per IP per 15 minutes
-  message: { success: false, message: 'Too many login attempts. Please wait 15 minutes.' },
-});
-
 const attendanceLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
-  max: 60, // Allow multiple guards/supervisors sharing a society Wi-Fi / NAT IP
-  message: { success: false, message: 'Too many requests. Please try again.' },
+  max: 300, // Supports society Wi-Fi / mobile carrier CGNAT bursts during shift change
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many scan requests from this network. Please retry shortly.' },
+});
+
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many API requests. Please slow down.' },
 });
 
 // ── Body parsers ──────────────────────────────────────────────────────
@@ -83,11 +100,19 @@ app.get('/', (_req, res) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ success: true, message: 'Watchman Tracker API is running', timestamp: new Date() });
+  const dbConnected = mongoose.connection.readyState === 1;
+  res.status(dbConnected ? 200 : 503).json({
+    success: dbConnected,
+    message: dbConnected ? 'Watchman Tracker API is running' : 'Database disconnected',
+    dbConnected,
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date(),
+  });
 });
 
 // ── API Routes ────────────────────────────────────────────────────────
-app.use('/api/auth', authLimiter, authRoutes);
+app.use('/api', apiLimiter);
+app.use('/api/auth', authRoutes);
 app.use('/api/agencies', agenciesRoutes);
 app.use('/api/societies', societiesRoutes);
 app.use('/api/watchmen', watchmenRoutes);
@@ -113,7 +138,7 @@ app.use((_req, res) => {
 app.use(errorHandler);
 
 // ── Start server (Only locally, Vercel uses the exported app) ──
-if (process.env.NODE_ENV !== 'production' || process.env.VERCEL !== '1') {
+if (process.env.VERCEL !== '1') {
   app.listen(config.port, () => {
     console.log('');
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');

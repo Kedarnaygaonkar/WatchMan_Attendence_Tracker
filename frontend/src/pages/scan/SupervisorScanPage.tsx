@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 
 const API = import.meta.env.VITE_API_URL || '/api';
+const scanHttp = axios.create({ baseURL: API, timeout: 20000 });
 const MODELS_PATH = '/models';
 const FACE_MATCH_THRESHOLD = 0.55;
 
@@ -120,8 +121,8 @@ export default function SupervisorScanPage() {
       return;
     }
 
-    axios
-      .get(`${API}/supervisor-scan/${token}`)
+    scanHttp
+      .get(`/supervisor-scan/${token}`)
       .then((r) => {
         setAgency(r.data.data.agency);
         setSocieties(r.data.data.societies || []);
@@ -153,7 +154,7 @@ export default function SupervisorScanPage() {
     setStep('loading');
     setErrorMsg('');
     try {
-      const r = await axios.post(`${API}/supervisor-scan/lookup`, {
+      const r = await scanHttp.post('/supervisor-scan/lookup', {
         employee_id: employeeId.trim(),
         agency_token: token,
       });
@@ -206,7 +207,7 @@ export default function SupervisorScanPage() {
         return;
       }
 
-      await axios.post(`${API}/supervisor-scan/register-face`, {
+      await scanHttp.post('/supervisor-scan/register-face', {
         employee_id: sup.employee_id,
         agency_token: token,
         face_descriptor: Array.from(detection.descriptor),
@@ -300,29 +301,32 @@ export default function SupervisorScanPage() {
 
   async function captureAndSubmit(verified: boolean, score?: number) {
     if (!videoRef.current || !canvasRef.current || !selectedSociety || !supervisor || !token) return;
-    canvasRef.current.width = videoRef.current.videoWidth || 640;
-    canvasRef.current.height = videoRef.current.videoHeight || 480;
+    const vw = videoRef.current.videoWidth || 640;
+    const vh = videoRef.current.videoHeight || 480;
+    const scale = Math.min(1, 640 / vw);
+    canvasRef.current.width = Math.round(vw * scale);
+    canvasRef.current.height = Math.round(vh * scale);
     const ctx = canvasRef.current.getContext('2d');
     if (!ctx) return;
 
-    ctx.drawImage(videoRef.current, 0, 0);
+    ctx.drawImage(videoRef.current, 0, 0, canvasRef.current.width, canvasRef.current.height);
     const now = new Date();
     ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    ctx.fillRect(0, canvasRef.current.height - 44, canvasRef.current.width, 44);
+    ctx.fillRect(0, canvasRef.current.height - 36, canvasRef.current.width, 36);
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 14px Inter, sans-serif';
+    ctx.font = 'bold 13px Inter, sans-serif';
     ctx.fillText(
       `${selectedSociety.name} • ${now.toLocaleDateString('en-IN')} ${now.toLocaleTimeString('en-IN')}`,
       12,
-      canvasRef.current.height - 16
+      canvasRef.current.height - 13
     );
-    const photoUrl = canvasRef.current.toDataURL('image/jpeg', 0.8);
+    const photoUrl = canvasRef.current.toDataURL('image/jpeg', 0.78);
 
     stopCamera();
     setStep('submitting');
 
     try {
-      const res = await axios.post(`${API}/supervisor-scan/checkin`, {
+      const res = await scanHttp.post('/supervisor-scan/checkin', {
         employee_id: supervisor.employee_id,
         agency_token: token,
         society_id: selectedSociety.id,

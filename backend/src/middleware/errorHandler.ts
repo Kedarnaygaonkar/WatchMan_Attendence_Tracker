@@ -7,33 +7,55 @@ import { config } from '../config';
  * Never leaks stack traces to watchman role.
  */
 export function errorHandler(
-  err: Error & { statusCode?: number; isOperational?: boolean },
+  err: Error & { statusCode?: number; isOperational?: boolean; code?: number; name?: string },
   req: Request,
   res: Response,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   _next: NextFunction
 ): void {
-  const statusCode = err.statusCode || 500;
+  let statusCode = err.statusCode || 500;
+  let message = err.message || 'An error occurred';
+
+  // Normalize Mongoose / MongoDB / Multer errors into clean 4xx operational responses
+  if (err.code === 11000) {
+    statusCode = 409;
+    message = 'Duplicate record already exists for this entry.';
+  } else if (err.name === 'CastError') {
+    statusCode = 400;
+    message = 'Invalid ID format.';
+  } else if (err.name === 'ValidationError') {
+    statusCode = 400;
+    message = err.message || 'Validation failed.';
+  } else if (err.name === 'MulterError') {
+    statusCode = 400;
+    message = err.message || 'Invalid file upload.';
+  }
+
   const isWatchman = req.user?.role === 'watchman';
 
-  if (config.isDev) {
+  if (statusCode >= 500) {
     console.error('❌ Error:', err);
   }
 
-  // Watchmen get friendly messages, not technical details
-  if (isWatchman || statusCode === 500) {
+  if (isWatchman && statusCode >= 500) {
     res.status(statusCode).json({
       success: false,
-      message: isWatchman
-        ? 'Something went wrong. Please try again.'
-        : `Server Error: ${err.message}`,
+      message: 'Something went wrong. Please try again.',
+    });
+    return;
+  }
+
+  if (statusCode >= 500) {
+    res.status(statusCode).json({
+      success: false,
+      message: config.isDev ? `Server Error: ${message}` : 'Internal server error. Please try again.',
     });
     return;
   }
 
   res.status(statusCode).json({
     success: false,
-    message: err.message || 'An error occurred',
+    message,
   });
 }
 

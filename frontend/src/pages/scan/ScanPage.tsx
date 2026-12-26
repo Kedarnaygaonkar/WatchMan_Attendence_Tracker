@@ -246,6 +246,7 @@ const TRANSLATIONS = {
 
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
+const scanHttp = axios.create({ baseURL: API, timeout: 20000 });
 const MODELS_PATH = '/models';
 const FACE_MATCH_THRESHOLD = 0.45;
 
@@ -318,7 +319,7 @@ export default function ScanPage() {
   useEffect(() => {
     if (!token) { setStep('error'); setErrorMsg(t.invalid_qr); return; }
 
-    axios.get(`${API}/scan/${token}`)
+    scanHttp.get(`/scan/${token}`)
       .then(r => {
         setGateInfo(r.data.data);
         const modeParam = new URLSearchParams(window.location.search).get('mode');
@@ -352,7 +353,7 @@ export default function ScanPage() {
     setOvertimeHours(2);
     setStep('loading');
     try {
-      const r = await axios.post(`${API}/scan/lookup`, { employee_id: employeeId.trim(), gate_token: token });
+      const r = await scanHttp.post('/scan/lookup', { employee_id: employeeId.trim(), gate_token: token });
       const { watchman: wm, existing_record, mode: detectedMode } = r.data.data;
       setWatchman(wm); setExistingRecord(existing_record); setMode(detectedMode);
       verifyWatchmanRef.current = { wm, detectedMode };
@@ -429,7 +430,7 @@ export default function ScanPage() {
     try {
       const detection = await faceapi.detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.5 })).withFaceLandmarks(true).withFaceDescriptor();
       if (!detection) { toast.error(t.no_face_found_reg); setStep('face_registration'); startRegistrationDetection(); return; }
-      await axios.post(`${API}/scan/register-face`, { employee_id: employeeId.trim(), gate_token: token, face_descriptor: Array.from(detection.descriptor) });
+      await scanHttp.post('/scan/register-face', { employee_id: employeeId.trim(), gate_token: token, face_descriptor: Array.from(detection.descriptor) });
       toast.success(t.face_registered_success);
       const updatedWm: WatchmanInfo = { ...regCtx.wm, face_registered: true, face_descriptor: Array.from(detection.descriptor) };
       setWatchman(updatedWm); stopCamera();
@@ -454,15 +455,19 @@ export default function ScanPage() {
   function capturePhoto() {
     if (!videoRef.current || !canvasRef.current) return;
     const ctx = canvasRef.current.getContext('2d')!;
-    canvasRef.current.width = videoRef.current.videoWidth;
-    canvasRef.current.height = videoRef.current.videoHeight;
-    ctx.drawImage(videoRef.current, 0, 0);
+    const vw = videoRef.current.videoWidth || 640;
+    const vh = videoRef.current.videoHeight || 480;
+    // Cap width to 640px for fast 3G uploads & low storage without losing verification clarity
+    const scale = Math.min(1, 640 / vw);
+    canvasRef.current.width = Math.round(vw * scale);
+    canvasRef.current.height = Math.round(vh * scale);
+    ctx.drawImage(videoRef.current, 0, 0, canvasRef.current.width, canvasRef.current.height);
     const now = new Date();
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(0, canvasRef.current.height - 40, canvasRef.current.width, 40);
-    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 16px Inter, sans-serif';
-    ctx.fillText(`${now.toLocaleDateString('en-IN')} ${now.toLocaleTimeString('en-IN')}`, 10, canvasRef.current.height - 14);
-    const dataUrl = canvasRef.current.toDataURL('image/jpeg', 0.8);
+    ctx.fillRect(0, canvasRef.current.height - 34, canvasRef.current.width, 34);
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 14px Inter, sans-serif';
+    ctx.fillText(`${now.toLocaleDateString('en-IN')} ${now.toLocaleTimeString('en-IN')}`, 10, canvasRef.current.height - 12);
+    const dataUrl = canvasRef.current.toDataURL('image/jpeg', 0.78);
     stopCamera(); setStep('submitting'); handleSubmit(dataUrl);
   }
 
@@ -478,9 +483,9 @@ export default function ScanPage() {
         body.has_overtime = hasOvertime;
         body.overtime_hours = hasOvertime ? overtimeHours : 0;
       }
-      const r = await axios.post(`${API}${endpoint}`, body);
+      const r = await scanHttp.post(endpoint, body);
       setSuccessMsg(r.data.message); setStep('success');
-    } catch (e: any) { toast.error(e.response?.data?.message || t.submission_failed); setStep('take_photo'); startCamera(); }
+    } catch (e: any) { toast.error(e.response?.data?.message || (e.code === 'ECONNABORTED' ? 'Request timed out. Please retry.' : t.submission_failed)); setStep('take_photo'); startCamera(); }
   }
 
   async function handleDeliveryCheckin() {

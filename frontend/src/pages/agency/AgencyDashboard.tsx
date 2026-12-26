@@ -99,7 +99,7 @@ export default function AgencyDashboard() {
     enabled: isSuperAdmin,
   });
 
-  const { data: summaryData, isLoading: summaryLoading, refetch: refetchSummary } = useQuery({
+  const { data: summaryData, isLoading: summaryLoading, isError: summaryError, refetch: refetchSummary } = useQuery({
     queryKey: ['dashboard-summary', agencyFilter],
     queryFn: async () => {
       const params: any = {};
@@ -188,7 +188,17 @@ export default function AgencyDashboard() {
       </div>
 
       {/* Stats Grid */}
-      {summaryLoading ? (
+      {summaryError ? (
+        <div className="card p-6 border border-danger-500/30 bg-danger-500/5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 text-danger-400">
+            <AlertCircle className="w-5 h-5 shrink-0" />
+            <p className="text-sm font-medium">Unable to load live dashboard summary. Please check your connection.</p>
+          </div>
+          <button onClick={handleRefreshAll} className="btn-primary text-xs px-3 py-1.5 shrink-0">
+            Retry
+          </button>
+        </div>
+      ) : summaryLoading ? (
         <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
           {Array.from({ length: 6 }).map((_, i) => (
             <div key={i} className="stat-card animate-pulse">

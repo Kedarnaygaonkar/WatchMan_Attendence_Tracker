@@ -26,6 +26,5 @@ gateSchema.plugin(toJSON);
 
 // Indexes
 gateSchema.index({ agency_id: 1, society_id: 1 });
-gateSchema.index({ qr_token: 1 }, { unique: true });
 
 export const Gate = mongoose.model<IGate>('Gate', gateSchema);
