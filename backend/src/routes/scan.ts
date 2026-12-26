@@ -15,13 +15,18 @@ const scanMetaCache = new Map<string, { payload: any; expiresAt: number }>();
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/scan/:token
 // ─────────────────────────────────────────────────────────────────────────────
+function setScanCacheHeaders(res: Response): void {
+  res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+  res.set('CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+}
+
 router.get(
   '/:token',
   asyncHandler(async (req: Request, res: Response) => {
     const token = req.params.token;
     const cached = scanMetaCache.get(token);
     if (cached && cached.expiresAt > Date.now()) {
-      res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+      setScanCacheHeaders(res);
       res.json({ success: true, data: cached.payload });
       return;
     }
@@ -81,7 +86,7 @@ router.get(
     if (scanMetaCache.size > 500) scanMetaCache.clear();
     scanMetaCache.set(token, { payload, expiresAt: Date.now() + 20_000 });
 
-    res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+    setScanCacheHeaders(res);
     res.json({ success: true, data: payload });
   })
 );
