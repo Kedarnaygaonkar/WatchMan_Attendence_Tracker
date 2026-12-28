@@ -11,6 +11,45 @@ const router = Router();
 
 // Short 20s in-memory cache for static QR portal metadata (collapses shift-change DB spikes)
 const scanMetaCache = new Map<string, { payload: any; expiresAt: number }>();
+// Short 30s in-memory cache for active gate + society metadata across /lookup, /checkin, /checkout
+const gateCache = new Map<string, { gate: any; expiresAt: number }>();
+
+async function getActiveGateWithSociety(token: string) {
+  const cached = gateCache.get(token);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.gate;
+  }
+  const gate = await Gate.findOne({ qr_token: token, is_active: true })
+    .populate<{ society_id: any }>('society_id', 'name address wings gates geofence_radius latitude longitude')
+    .lean();
+  if (!gate) throw new AppError('Invalid or expired QR code', 404);
+  if (gateCache.size > 500) gateCache.clear();
+  gateCache.set(token, { gate, expiresAt: Date.now() + 30_000 });
+  return gate;
+}
+
+async function findLatestCheckinRecord(watchmanId: any, societyId: any, now: Date) {
+  const { start: todayStart, end: todayEnd } = getIstDayBounds(now);
+  const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const windowStart = new Date(Math.min(todayStart.getTime(), twentyFourHoursAgo.getTime()));
+
+  const recent = await Attendance.find({
+    watchman_id: watchmanId,
+    society_id: societyId,
+    check_in_time: { $gte: windowStart },
+  })
+    .select('check_in_time check_out_time status')
+    .sort({ check_in_time: -1 })
+    .limit(5)
+    .lean();
+
+  // Prefer open shift within 24h (supports overnight Night Shift checkouts), else today's latest record
+  return (
+    recent.find((r) => new Date(r.check_in_time) >= twentyFourHoursAgo && !(r as any).check_out_time) ||
+    recent.find((r) => new Date(r.check_in_time) >= todayStart && new Date(r.check_in_time) <= todayEnd) ||
+    null
+  );
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/scan/:token
@@ -31,11 +70,7 @@ router.get(
       return;
     }
 
-    const gate = await Gate.findOne({ qr_token: token, is_active: true })
-      .populate<{ society_id: any }>('society_id', 'name address wings gates geofence_radius latitude longitude')
-      .lean();
-
-    if (!gate) throw new AppError('Invalid or expired QR code', 404);
+    const gate = await getActiveGateWithSociety(token);
 
     const society = gate.society_id as any;
     const [rawShifts, agency] = await Promise.all([
@@ -100,42 +135,22 @@ router.post(
     const { employee_id, gate_token } = req.body;
     if (!employee_id || !gate_token) throw new AppError('employee_id and gate_token are required', 400);
 
-    const gate = await Gate.findOne({ qr_token: gate_token, is_active: true }).lean();
-    if (!gate) throw new AppError('Invalid or expired QR code', 404);
+    const gate = await getActiveGateWithSociety(gate_token);
 
     const watchman = await Watchman.findOne({
       employee_id: employee_id.trim().toUpperCase(),
       agency_id: gate.agency_id,
       status: 'active',
-    }).lean();
+    })
+      .select('full_name employee_id wing profile_photo_url face_registered face_descriptor')
+      .lean();
 
     if (!watchman) throw new AppError('Guard ID not found or inactive', 404);
 
     // No assignment check — any watchman belonging to this agency can mark attendance at any society
 
     const now = new Date();
-    const { start: todayStart, end: todayEnd } = getIstDayBounds(now);
-    const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-
-    // First check for any open shift check-in within the last 24h (supports overnight Night Shift checkouts!)
-    let existingRecord = await Attendance.findOne({
-      watchman_id: watchman._id,
-      society_id: gate.society_id,
-      check_in_time: { $gte: twentyFourHoursAgo },
-      $or: [{ check_out_time: null }, { check_out_time: { $exists: false } }],
-    })
-      .sort({ check_in_time: -1 })
-      .lean();
-
-    if (!existingRecord) {
-      existingRecord = await Attendance.findOne({
-        watchman_id: watchman._id,
-        society_id: gate.society_id,
-        check_in_time: { $gte: todayStart, $lte: todayEnd },
-      })
-        .sort({ check_in_time: -1 })
-        .lean();
-    }
+    const existingRecord = await findLatestCheckinRecord(watchman._id, (gate.society_id as any)._id || gate.society_id, now);
 
     res.json({
       success: true,
@@ -179,8 +194,7 @@ router.post(
     if (!parse.success) throw new AppError('Invalid face descriptor data', 400);
     const { employee_id, gate_token, face_descriptor } = parse.data;
 
-    const gate = await Gate.findOne({ qr_token: gate_token, is_active: true }).lean();
-    if (!gate) throw new AppError('Invalid or expired QR code', 404);
+    const gate = await getActiveGateWithSociety(gate_token);
 
     const watchman = await Watchman.findOne({
       employee_id: employee_id.trim().toUpperCase(),
@@ -226,42 +240,41 @@ router.post(
 
     const { employee_id, gate_token, shift_id, selfie_url, latitude, longitude, gps_accuracy, face_verified, face_match_score, selected_gate, selected_wing } = parse.data;
 
-    const gate = await Gate.findOne({ qr_token: gate_token, is_active: true })
-      .populate<{ society_id: any }>('society_id', 'latitude longitude geofence_radius')
-      .lean();
-    if (!gate) throw new AppError('Invalid or expired QR code', 404);
+    const gate = await getActiveGateWithSociety(gate_token);
 
-    const watchman = await Watchman.findOne({
-      employee_id: employee_id.trim().toUpperCase(),
-      agency_id: gate.agency_id,
-      status: 'active',
-    })
-      .select('-face_descriptor')
-      .lean();
+    const [watchman, shift] = await Promise.all([
+      Watchman.findOne({
+        employee_id: employee_id.trim().toUpperCase(),
+        agency_id: gate.agency_id,
+        status: 'active',
+      })
+        .select('-face_descriptor')
+        .lean(),
+      Shift.findById(shift_id).lean(),
+    ]);
     if (!watchman) throw new AppError('Guard ID not found or inactive', 404);
 
     if (watchman.face_registered && face_verified !== true) {
       throw new AppError('Face verification is required to mark check-in', 403);
     }
 
-    const shift = await Shift.findById(shift_id).lean();
     if (!shift) throw new AppError('Shift not found', 404);
 
     // No assignment check — any watchman of this agency can check in at any society
 
     const now = new Date();
     const { start: todayStart, end: todayEnd, attendanceDateUtcMidnight } = getIstDayBounds(now);
+    const society = gate.society_id as any;
 
     const duplicate = await Attendance.findOne({
       watchman_id: watchman._id,
-      society_id: gate.society_id,
+      society_id: society._id,
       check_in_time: { $gte: todayStart, $lte: todayEnd },
     }).select('_id').lean();
     if (duplicate) throw new AppError('Already checked in today for this society', 409);
 
     // Calculate distance if GPS provided
     let distanceFromSociety: number | undefined;
-    const society = gate.society_id as any;
     if (latitude && longitude && society.latitude && society.longitude) {
       distanceFromSociety = getDistance(
         { latitude, longitude },
@@ -344,10 +357,7 @@ router.post(
 
     const { employee_id, gate_token, selfie_url, latitude, longitude, gps_accuracy, face_verified, face_match_score, has_overtime, overtime_hours } = parse.data;
 
-    const gate = await Gate.findOne({ qr_token: gate_token, is_active: true })
-      .populate<{ society_id: any }>('society_id', 'latitude longitude geofence_radius')
-      .lean();
-    if (!gate) throw new AppError('Invalid or expired QR code', 404);
+    const gate = await getActiveGateWithSociety(gate_token);
 
     const watchman = await Watchman.findOne({
       employee_id: employee_id.trim().toUpperCase(),
@@ -363,24 +373,8 @@ router.post(
     }
 
     const now = new Date();
-    const { start: todayStart, end: todayEnd } = getIstDayBounds(now);
-    const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-
-    // Match open check-in from last 24h (supports overnight shifts) or today's IST check-in
-    let record = await Attendance.findOne({
-      watchman_id: watchman._id,
-      society_id: (gate.society_id as any)._id,
-      check_in_time: { $gte: twentyFourHoursAgo },
-      $or: [{ check_out_time: null }, { check_out_time: { $exists: false } }],
-    }).sort({ check_in_time: -1 });
-
-    if (!record) {
-      record = await Attendance.findOne({
-        watchman_id: watchman._id,
-        society_id: (gate.society_id as any)._id,
-        check_in_time: { $gte: todayStart, $lte: todayEnd },
-      }).sort({ check_in_time: -1 });
-    }
+    const society = gate.society_id as any;
+    const record = await findLatestCheckinRecord(watchman._id, society._id, now);
 
     if (!record) throw new AppError('No check-in found for today', 404);
     if ((record as any).check_out_time) throw new AppError('Already checked out today', 409);
@@ -399,7 +393,7 @@ router.post(
       throw new AppError('GPS location is required to checkout', 400);
     }
 
-    const durationMs = now.getTime() - record.check_in_time.getTime();
+    const durationMs = now.getTime() - new Date(record.check_in_time).getTime();
     const durationMinutes = Math.round(durationMs / 60000);
     const uploadedCheckoutSelfieUrl = await uploadBase64Image(selfie_url, 'watchman-selfies', `${watchman.employee_id}-out`);
 
