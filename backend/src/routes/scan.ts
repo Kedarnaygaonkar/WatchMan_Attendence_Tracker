@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Gate, Watchman, Attendance, Shift, Assignment, Agency } from '../models';
 import { asyncHandler, AppError } from '../middleware/errorHandler';
 import { getDistance } from 'geolib';
-import { uploadBase64Image } from '../utils/blobStorage';
+import { uploadBase64Image, deleteBlobSafe } from '../utils/blobStorage';
 import { getIstDayBounds, getMinutesAfterShiftStartIst } from '../utils/dateTime';
 
 const router = Router();
@@ -293,31 +293,37 @@ router.post(
 
     const uploadedSelfieUrl = await uploadBase64Image(selfie_url, 'watchman-selfies', watchman.employee_id);
 
-    const record = await Attendance.create({
-      agency_id: gate.agency_id,
-      watchman_id: watchman._id,
-      society_id: society._id,
-      gate_id: gate._id,
-      shift_id: shift._id,
-      attendance_date: attendanceDateUtcMidnight,
-      check_in_time: now,
-      selfie_url: uploadedSelfieUrl ?? undefined,
-      latitude: latitude ?? undefined,
-      longitude: longitude ?? undefined,
-      gps_accuracy: gps_accuracy ?? undefined,
-      distance_from_society: distanceFromSociety,
-      face_verified: face_verified ?? undefined,
-      face_match_score: face_match_score ?? undefined,
-      selected_gate: selected_gate ?? undefined,
-      selected_wing: selected_wing ?? undefined,
-      has_overtime: false,
-      overtime_hours: 0,
-      status: isLate ? 'late' : 'present',
-      verification_status: face_verified === false ? 'review_required' : 'verified',
-      gps_flags: [],
-      is_offline_sync: false,
-      manual_override: false,
-    });
+    let record;
+    try {
+      record = await Attendance.create({
+        agency_id: gate.agency_id,
+        watchman_id: watchman._id,
+        society_id: society._id,
+        gate_id: gate._id,
+        shift_id: shift._id,
+        attendance_date: attendanceDateUtcMidnight,
+        check_in_time: now,
+        selfie_url: uploadedSelfieUrl ?? undefined,
+        latitude: latitude ?? undefined,
+        longitude: longitude ?? undefined,
+        gps_accuracy: gps_accuracy ?? undefined,
+        distance_from_society: distanceFromSociety,
+        face_verified: face_verified ?? undefined,
+        face_match_score: face_match_score ?? undefined,
+        selected_gate: selected_gate ?? undefined,
+        selected_wing: selected_wing ?? undefined,
+        has_overtime: false,
+        overtime_hours: 0,
+        status: isLate ? 'late' : 'present',
+        verification_status: face_verified === false ? 'review_required' : 'verified',
+        gps_flags: [],
+        is_offline_sync: false,
+        manual_override: false,
+      });
+    } catch (err) {
+      deleteBlobSafe(uploadedSelfieUrl);
+      throw err;
+    }
 
     res.status(201).json({
       success: true,
@@ -423,7 +429,10 @@ router.post(
       { $set: updateSet },
       { returnDocument: 'after' }
     );
-    if (!updatedRecord) throw new AppError('Already checked out today', 409);
+    if (!updatedRecord) {
+      deleteBlobSafe(uploadedCheckoutSelfieUrl);
+      throw new AppError('Already checked out today', 409);
+    }
 
     const hours = Math.floor(durationMinutes / 60);
     const mins = durationMinutes % 60;

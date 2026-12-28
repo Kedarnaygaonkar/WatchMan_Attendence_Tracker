@@ -1,4 +1,4 @@
-import { put } from '@vercel/blob';
+import { put, del } from '@vercel/blob';
 import fs from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
@@ -86,4 +86,12 @@ export async function uploadBase64Image(
 
   const buffer = Buffer.from(match[2], 'base64');
   return uploadImageBuffer(buffer, folder, prefix, mimeType);
+}
+
+/**
+ * Best-effort cleanup of a newly uploaded Blob URL (e.g. if a concurrent race DB insert fails).
+ */
+export function deleteBlobSafe(url: string | undefined | null): void {
+  if (!url || !url.includes('blob.vercel-storage.com') || !hasBlobCredentials()) return;
+  void del(url).catch(() => {});
 }
