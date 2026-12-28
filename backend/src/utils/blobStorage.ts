@@ -16,6 +16,26 @@ const ALLOWED_IMAGE_MIME: Record<string, string> = {
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
 const EMPTY_SHA256 = crypto.createHash('sha256').update('').digest('hex');
 
+interface CloudinaryConfig {
+  cloudName: string;
+  apiKey: string;
+  apiSecret: string;
+}
+
+function getCloudinaryConfig(): CloudinaryConfig | null {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+  const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
+  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+  if (cloudName && apiKey && apiSecret) return { cloudName, apiKey, apiSecret };
+
+  const cldUrl = process.env.CLOUDINARY_URL?.trim();
+  if (cldUrl) {
+    const match = /^cloudinary:\/\/([^:]+):([^@]+)@([^/\s]+)$/.exec(cldUrl);
+    if (match) return { apiKey: match[1], apiSecret: match[2], cloudName: match[3] };
+  }
+  return null;
+}
+
 interface R2Config {
   accountId: string;
   accessKeyId: string;
@@ -106,9 +126,68 @@ async function deleteFromR2(key: string, r2: R2Config): Promise<void> {
   await fetch(signed.url, { method: 'DELETE', headers: signed.headers });
 }
 
+function signCloudinary(params: Record<string, string>, apiSecret: string): string {
+  const toSign = Object.keys(params)
+    .sort()
+    .map((k) => `${k}=${params[k]}`)
+    .join('&');
+  return crypto.createHash('sha1').update(`${toSign}${apiSecret}`, 'utf8').digest('hex');
+}
+
+async function uploadToCloudinary(
+  buffer: Buffer,
+  publicId: string,
+  mimeType: string,
+  cld: CloudinaryConfig
+): Promise<string> {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = signCloudinary({ public_id: publicId, timestamp }, cld.apiSecret);
+
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType }), 'upload');
+  form.append('api_key', cld.apiKey);
+  form.append('public_id', publicId);
+  form.append('timestamp', timestamp);
+  form.append('signature', signature);
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cld.cloudName}/image/upload`, {
+    method: 'POST',
+    body: form,
+  });
+  const body = (await res.json().catch(() => null)) as { secure_url?: string; error?: { message?: string } } | null;
+  if (!res.ok || !body?.secure_url) {
+    throw new AppError(`Cloudinary upload failed (${res.status}): ${body?.error?.message || 'unknown error'}`, 502);
+  }
+  return body.secure_url;
+}
+
+async function deleteFromCloudinary(url: string, cld: CloudinaryConfig): Promise<void> {
+  const marker = `/${cld.cloudName}/image/upload/`;
+  const idx = url.indexOf(marker);
+  if (idx === -1) return;
+  const remainder = url.slice(idx + marker.length).replace(/^v\d+\//, '');
+  const publicId = decodeURIComponent(remainder.replace(/\.[a-zA-Z0-9]+$/, ''));
+  if (!publicId) return;
+
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = signCloudinary({ invalidate: 'true', public_id: publicId, timestamp }, cld.apiSecret);
+
+  const params = new URLSearchParams({
+    public_id: publicId,
+    timestamp,
+    invalidate: 'true',
+    api_key: cld.apiKey,
+    signature,
+  });
+  await fetch(`https://api.cloudinary.com/v1_1/${cld.cloudName}/image/destroy`, {
+    method: 'POST',
+    body: params,
+  });
+}
+
 /**
- * Uploads a Buffer to Cloudflare R2 (primary), falling back to Vercel Blob
- * if R2 env vars aren't configured yet, or local disk uploads/ in local dev.
+ * Uploads a Buffer to Cloudinary (primary) or Cloudflare R2, falling back to Vercel Blob
+ * if neither is configured yet, or local disk uploads/ in local dev.
  */
 export async function uploadImageBuffer(
   buffer: Buffer,
@@ -122,7 +201,13 @@ export async function uploadImageBuffer(
 
   const ext = ALLOWED_IMAGE_MIME[mimeType.toLowerCase()] || 'jpg';
   const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'img';
-  const pathname = `${folder}/${safePrefix}-${Date.now()}-${uuidv4().slice(0, 8)}.${ext}`;
+  const stem = `${folder}/${safePrefix}-${Date.now()}-${uuidv4().slice(0, 8)}`;
+  const pathname = `${stem}.${ext}`;
+
+  const cld = getCloudinaryConfig();
+  if (cld) {
+    return uploadToCloudinary(buffer, stem, mimeType, cld);
+  }
 
   const r2 = getR2Config();
   if (r2) {
@@ -184,6 +269,11 @@ export async function uploadBase64Image(
  */
 export function deleteBlobSafe(url: string | undefined | null): void {
   if (!url) return;
+  const cld = getCloudinaryConfig();
+  if (cld && url.includes(`res.cloudinary.com/${cld.cloudName}/`)) {
+    void deleteFromCloudinary(url, cld).catch(() => {});
+    return;
+  }
   const r2 = getR2Config();
   if (r2 && url.startsWith(`${r2.publicUrl}/`)) {
     const key = decodeURIComponent(url.slice(r2.publicUrl.length + 1));
